@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from aimerge import injection, llm, prompts, ui
+from aimerge.tiers import tier_name, tier_vocabulary, unknown_tier_reference
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 MERGE_TIME = re.compile(
@@ -17,9 +18,13 @@ MERGE_TIME = re.compile(
 PLAN_SUMMARY_SYSTEM = (
     "You are the plan briefer of aimerge (Gentoo). From the deterministic plan digest "
     "and the package/tier list below, write 2-5 short plain-text lines on what matters in "
-    "this upcoming merge (high-tier or unusual packages, notable USE changes if present). "
-    "Use ONLY facts in the input: never invent numbers, durations, tiers or flags, and "
-    "never assert anything absent from the input. "
+    "this upcoming merge (packages at risky levels, notable USE changes if present). "
+    "Risk tiers: {tier_vocabulary}. Name a level by its tier name only: never print tier "
+    "numbers, never invent tier names, and never attribute a level a package does not "
+    "have in the input. Use ONLY facts in the input: never invent numbers, durations or "
+    "flags, and never assert anything absent from the input. "
+    # {tier_vocabulary} is substituted by build_plan_summary_messages(): the scale
+    # comes from tiers.tier_vocabulary(), so prompts never re-spell the names.
     "If a [severity-slice] block is present, the plan is DEGRADED despite exit code 0: "
     "then the summary must name every skipped or blocked package and the reason quoted "
     "from the slice, instead of just stating that the merge list is empty or normal. "
@@ -68,7 +73,9 @@ def build_plan_summary_messages(plan, core_text: str, severity_slice: str = "",
     The capped severity slice (spec: plan-triage) rides the same call — no
     second round-trip — wrapped the same way. The reply is JSON, so the
     language directive pins keys (spec: config-prompts)."""
-    entries = [{"cpv": e.cpv, "tier": e.tier} for e in plan.entries]
+    # the model sees tier names, never ordinals (spec: risk-tiers, design D5): what is
+    # in the input is what comes back, and the reply is operator-facing text
+    entries = [{"cpv": e.cpv, "tier": tier_name(e.tier)} for e in plan.entries]
     user = (
         "DIGEST:\n" + injection.wrap_untrusted(core_text, source="digest")
         + "\n\nPACKAGES:\n" + injection.wrap_untrusted(json.dumps(entries), source="plan")
@@ -76,22 +83,27 @@ def build_plan_summary_messages(plan, core_text: str, severity_slice: str = "",
     if severity_slice:
         user += ("\n\n[severity-slice]\n"
                  + injection.wrap_untrusted(severity_slice, source="severity-slice"))
-    system = (PLAN_SUMMARY_SYSTEM + " "
+    system = (PLAN_SUMMARY_SYSTEM.replace("{tier_vocabulary}", tier_vocabulary(language)) + " "
               + prompts.language_directive(language, structured=True))
     return [{"role": "system", "content": system},
             {"role": "user", "content": user}]
 
 
-def parse_summary_reply(reply: str) -> tuple[str, list[dict]]:
+def parse_summary_reply(reply: str, language: str = "English") -> tuple[str, list[dict]]:
     """Schema of the digest call (spec: plan-triage, design D3): one JSON
     object {summary, findings[]}. A reply that does not parse is a schema
-    failure — the summary is unavailable, the deterministic flow untouched."""
+    failure — the summary is unavailable, the deterministic flow untouched.
+    A level the vocabulary does not know (`tier 7`, `critical`) is the same
+    kind of failure: the invented name is never shown (spec: risk-tiers)."""
     data = llm.try_structured(reply)
     if not isinstance(data, dict) or not isinstance(data.get("summary"), str):
         return "", []
+    summary = data["summary"].strip()
+    if unknown_tier_reference(summary, language):
+        return "", []
     raw = data.get("findings")
     findings = [f for f in raw if isinstance(f, dict) and f.get("kind")] if isinstance(raw, list) else []
-    return data["summary"].strip(), findings
+    return summary, findings
 
 
 def plan_digest(plan, estimate=genlop_estimate, stream=None, summarize=None,
@@ -109,7 +121,9 @@ def plan_digest(plan, estimate=genlop_estimate, stream=None, summarize=None,
     lines = ["aimerge plan digest:"]
     for tier in sorted(dist):
         names = ", ".join(e.cpv for e in plan.entries if e.tier == tier)
-        line = f"  tier {tier}: {dist[tier]} pkg(s) — {names}"
+        # the line is signed with the tier name (spec: risk-tiers); the color stays
+        # keyed by the ordinal (spec: console-output, design D2 of name-risk-tiers)
+        line = f"  {tier_name(tier)}: {dist[tier]} pkg(s) — {names}"
         lines.append(ui.paint(stream, ui.color_sgr(ui.TIER_GRADIENT.get(tier)), line))
     total = 0
     unknown = 0
@@ -133,7 +147,7 @@ def plan_digest(plan, estimate=genlop_estimate, stream=None, summarize=None,
             reply = summarize(build_plan_summary_messages(plan, core, severity_slice,
                                                           language))
             reply = ANSI.sub("", str(getattr(reply, "content", reply) or "")).strip()
-            summary, llm_findings = parse_summary_reply(reply)
+            summary, llm_findings = parse_summary_reply(reply, language)
         except Exception:  # design D3: no LLM (or a broken one) -> core only
             summary, llm_findings = "", []
         if summary or llm_findings:

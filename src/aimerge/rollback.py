@@ -13,7 +13,7 @@ from pathlib import Path
 
 from aimerge import ui
 from aimerge.plan import Plan
-from aimerge.tiers import snapshot_required
+from aimerge.tiers import snapshot_required, tier_name
 
 SNAP_BASE = "/.snapshots/aimerge"
 ARCHIVE_BASE = "/var/lib/aimerge/archives"
@@ -119,10 +119,16 @@ def protect(
     """Create the single recovery point for this run (never one per package)."""
     prot = Protection(run_id=run_id)
     if plan is not None and not snapshot_required(plan.entries):
-        prot.notes.append("rest-tier only queue: snapshot not required")
+        prot.notes.append("queue is `rest` only: snapshot not required")
         return prot
     if plan is not None:
-        prot.notes.append(f"tier<=4 packages present: {[e.cpv for e in plan.entries if e.tier <= 4]}")
+        # the note is operator-facing: levels are named, the ordinal stays inside
+        # the predicate above (spec: risk-tiers, change name-risk-tiers)
+        protected = [(e.cpv, tier_name(e.tier)) for e in plan.entries if e.tier <= 4]
+        prot.notes.append(
+            "packages at protected levels are queued: "
+            + ", ".join(f"{cpv} ({name})" for cpv, name in protected)
+        )
     fstype = fs or detect_root_fs()
     if fstype == "btrfs":
         try:

@@ -1,8 +1,7 @@
-Risk tiers for every package you touch (single source of truth is the tier service):
-1 boot-critical (kernel, glibc, openrc/systemd-core, baselayout, busybox, grub...):
-   can make the system unbootable.
-2 shell/core-utils (bash, coreutils, util-linux, findutils, tar, zlib...).
-3 network-remote (sshd, openssh, net-mgmt critical, systemd-networkd): can lock out SSH.
-4 GUI/desktop (xorg, wayland, display manager, drivers): can break the graphical login.
-5 everything else.
-When unsure between two tiers, choose the lower (more conservative) number.
+Risk levels for every package you touch (single source of truth is the tier service):
+{{tier_vocabulary}}
+When you speak about a level, call it by its tier name — never a number, never a word of
+your own: the operator sees the same names and cannot map "tier 3" or "critical" to
+anything. A machine field that asks for an ordinal is the one exception: there the number
+is the contract. When unsure between two levels, choose the earlier one in the list
+(more conservative).

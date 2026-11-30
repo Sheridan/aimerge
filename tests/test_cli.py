@@ -618,11 +618,13 @@ def test_mutation_gate_rest_tier_audits_and_allows(tmp_path):
     allowed, reason = cli._mutation_gate(
         Mode(noninteractive=True), _plan(5), audit_path=tmp_path / "d.log"
     )
-    assert allowed and "rest-tier merge" in reason
+    assert allowed and "merge at `rest` allowed" in reason and "tier 5" not in reason
     import json
 
     line = json.loads((tmp_path / "d.log").read_text())
     assert line["decision"] == "apply" and line["tiers"] == [5]
+    # the audit line keeps the ordinal and adds the name (design D4)
+    assert line["tier_names"] == ["rest"]
 
 
 def test_mutation_gate_tier2_denies_noninteractive(tmp_path):
@@ -653,6 +655,79 @@ def test_mutation_gate_no_plan_noninteractive_denied(tmp_path):
         Mode(noninteractive=True), None, audit_path=tmp_path / "d.log"
     )
     assert not allowed and "refusing auto-merge" in reason
+
+
+# --- level of a SET (spec: risk-tiers, change fail-closed-autonomy-levels) ---
+
+def _mixed_plan():
+    from aimerge.plan import Plan, PlanEntry
+
+    return Plan(entries=[PlanEntry("sys-libs/glibc-2.42", 1, "hint"),
+                         PlanEntry("app-editors/vim-9.1", 5, "hint")])
+
+
+def _fix_spec(*lines, cpv=None, action=None):
+    if action is not None:
+        return {"key": "f", "title": "t", "action": action}
+    act = {"type": "package-edit", "kind": "accept_keywords", "lines": list(lines)}
+    if cpv:
+        act = {"type": "overlay-copy", "cpv": cpv, "lines": list(lines)}
+    return {"key": "f", "title": "t", "action": act}
+
+
+def test_variant_tiers_lists_every_touched_level():
+    # design D2: the set goes to the matrix, not one collapsed level
+    both = _fix_spec("sys-libs/glibc-2.42", "app-editors/vim-9.1", cpv="app-editors/vim-9.1")
+    assert cli._variant_tiers(both, _mixed_plan()) == (1, 5)
+    only_vim = _fix_spec("app-editors/vim-9.1", cpv="app-editors/vim-9.1")
+    assert cli._variant_tiers(only_vim, _mixed_plan()) == (5,)
+
+
+@pytest.mark.parametrize("action", [
+    {"type": "etc-update", "path": "/etc/portage/make.conf"},
+    {"type": "command", "name": "emerge-deselect", "slots": {"atom": "dev-libs/never-queued-1.0"}},
+])
+def test_variant_tiers_unknown_instead_of_a_made_up_level(action):
+    # design D3: nothing to score -> empty set (verdict stays a refusal, text honest)
+    assert cli._variant_tiers(_fix_spec(action=action), _mixed_plan()) == ()
+
+
+def test_variant_tiers_without_plan_is_unknown():
+    assert cli._variant_tiers(_fix_spec("app-editors/vim-9.1"), None) == ()
+
+
+def test_variant_tiers_keeps_known_strict_levels():
+    # emaint --fix world touches the world file itself: consent.build_specs scores
+    # it as the boot level, and this path must not disagree
+    emaint = _fix_spec(action={"type": "command", "name": "emaint-fix-world", "slots": {}})
+    assert cli._variant_tiers(emaint, _mixed_plan()) == (1,)
+    deselect = _fix_spec(action={"type": "command", "name": "emerge-deselect",
+                                 "slots": {"atom": "sys-libs/glibc"}})
+    assert cli._variant_tiers(deselect, _mixed_plan()) == (1,)
+
+
+def test_repair_variant_touching_boot_is_not_auto():
+    # the regression itself: a fix scoring (1, 5) used to collapse to (5,) and win
+    # AUTO in --noninteractive
+    from aimerge import gate
+
+    spec = _fix_spec("sys-libs/glibc-2.42", "app-editors/vim-9.1", cpv="app-editors/vim-9.1")
+    variant = gate.Variant(key="f", title="t", kind="fix",
+                           tiers=cli._variant_tiers(spec, _mixed_plan()))
+    verdict, reason = gate.autonomy_decision({"noninteractive": True}, variant)
+    assert verdict == gate.DENY and "boot" in reason and "rest" in reason
+
+
+def test_mutation_gate_mixed_queue_denies_and_audits_every_level(tmp_path):
+    # spec: agent-loop-consent — an refusal over a set lists all its levels
+    import json
+
+    allowed, reason = cli._mutation_gate(Mode(noninteractive=True), _mixed_plan(),
+                                          audit_path=tmp_path / "d.log")
+    assert not allowed and "boot" in reason and "rest" in reason
+    line = json.loads((tmp_path / "d.log").read_text())
+    assert line["decision"] == "denied" and line["tiers"] == [1, 5]
+    assert line["tier_names"] == ["boot", "rest"]
 
 
 # --- --rollback recovery mode (wire-rollback-channel) ---
@@ -691,6 +766,40 @@ def test_rollback_mode_declined_changes_nothing(tmp_path, ok_compat, monkeypatch
                   protection_list_fn=lambda: [_rec()],
                   rollback_executor=lambda prot: seen.append(1))
     assert rc == 0 and seen == []
+
+
+def test_repair_variant_audit_carries_the_level_set(tmp_path, capfd):
+    # spec: agent-loop-consent — an automatic decision about a variant records the
+    # levels it was made from (here: the queue's rest package the unmask is for)
+    from aimerge import state
+
+    etc = tmp_path / "etc"
+    (etc / "package.unmask" / "app-misc").mkdir(parents=True)  # rejected on apply
+    run = state.RunState(run_id="r1", argv=["app-misc/foo"])
+    run.incident = {"class": "mask", "argv": ["app-misc/foo"]}
+    cli._incident_flow(run, Mode(noninteractive=True), _plan(5),
+                       audit_path=str(tmp_path / "decisions.log"),
+                       etc_dir=str(etc), interactive=False, world=[])
+    lines = [json.loads(l) for l in (tmp_path / "decisions.log").read_text().splitlines()]
+    assert lines and all(l["kind"] == "fix" for l in lines)
+    assert lines[-1]["tiers"] == [5] and lines[-1]["tier_names"] == ["rest"]
+
+
+def test_repair_variant_touching_boot_is_refused_and_says_so(tmp_path, capfd):
+    # the same path on a queue whose strictest level is boot: no apply, honest text
+    from aimerge import state
+    from aimerge.plan import Plan, PlanEntry
+
+    etc = tmp_path / "etc"
+    (etc / "package.unmask").mkdir(parents=True)
+    run = state.RunState(run_id="r1", argv=["sys-libs/glibc"])
+    run.incident = {"class": "mask", "argv": ["sys-libs/glibc"]}
+    plan = Plan(entries=[PlanEntry("sys-libs/glibc-2.42", 1, "h")])
+    applied = cli._incident_flow(run, Mode(noninteractive=True), plan,
+                                 audit_path=str(tmp_path / "decisions.log"),
+                                 etc_dir=str(etc), interactive=False, world=[])
+    assert applied is None and run.repair == []
+    assert "auto-repair refused at levels boot" in capfd.readouterr().err
 
 
 def test_rollback_mode_noninteractive_refuses_without_flag(emerge_stub, ok_compat, capfd):

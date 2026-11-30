@@ -32,6 +32,47 @@ def test_rules_loaded_sorted(rules_dir):
     assert "## 00-canary" in rules
 
 
+# --- the tier vocabulary comes from the tier service, not from the rule files
+# (spec: risk-tiers, change name-risk-tiers D1) ---
+
+def test_shipped_rules_carry_the_token_not_a_spelled_out_scale():
+    rules = prompts.load_rules()  # the real prompts/rules/ directory
+    assert prompts.TIER_VOCABULARY_TOKEN in rules
+    # the old hand-written scale named levels the vocabulary does not know
+    assert "boot-critical" not in rules and "network-remote" not in rules
+
+
+def test_assembled_prompt_resolves_the_vocabulary():
+    from aimerge.tiers import tier_vocabulary
+
+    ctx = prompts.collect_context("info", "Russian")
+    sp = prompts.assemble_system_prompt(prompts.load_rules(), ctx)
+    assert prompts.TIER_VOCABULARY_TOKEN not in sp
+    # the whole scale, exactly as the tier service states it for this language
+    assert tier_vocabulary("Russian") in sp
+    assert "загрузочный" in sp  # the conversational form for the operator's language
+
+
+def test_vocabulary_language_follows_the_context():
+    ctx = prompts.collect_context("info", "English")
+    sp = prompts.assemble_system_prompt(prompts.load_rules(), ctx)
+    assert "boot =" in sp and "загрузочный" not in sp
+
+
+def test_fill_leaves_rules_without_the_token_alone(tmp_path):
+    assert prompts.fill_tier_vocabulary("Safety text.") == "Safety text."
+
+
+def test_classifier_prompt_names_levels_and_keeps_the_ordinal():
+    # spec: risk-tiers — the model is told the vocabulary; the answer stays numeric
+    from aimerge.tiers import CLASSIFY_SYSTEM, TIER_MEANING, tier_name
+
+    for tier in sorted(TIER_MEANING):
+        assert f"{tier} `{tier_name(tier)}` = {TIER_MEANING[tier]}" in CLASSIFY_SYSTEM
+    assert '"tier": <int 1-5>' in CLASSIFY_SYSTEM
+    assert "lower ordinal" in CLASSIFY_SYSTEM
+
+
 def _mk_rules(root, text):
     root.mkdir(parents=True, exist_ok=True)
     (root / "00-x.md").write_text(text)

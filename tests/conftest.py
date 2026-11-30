@@ -10,6 +10,9 @@ from aimerge import overlay
 @pytest.fixture(autouse=True)
 def _isolate_config(monkeypatch, tmp_path):
     monkeypatch.setenv("AIMERGE_CONFIG", str(tmp_path / "aimerge.json"))
+    # the tier cache is host state (/var/lib/aimerge/tiers.json): unit tests must
+    # never inherit real cached levels, or a live run silently changes their input
+    monkeypatch.setenv("AIMERGE_TIERS_CACHE", str(tmp_path / "tiers.json"))
 
 
 @pytest.fixture(autouse=True)

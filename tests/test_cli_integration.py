@@ -1231,7 +1231,7 @@ def test_repair_noninteractive_rest_tier_auto_applies(repair_stub, ok_compat, mo
     out, err = capsys.readouterr()
     assert rc == 0
     assert "applied repair variant [retry]" in err  # обоснование матрицы печатается всегда
-    assert "--noninteractive: rest-tier" in err
+    assert "auto-repair at `rest` allowed" in err  # уровень назван именем (name-risk-tiers)
     assert len(calls()) == 3
 
 

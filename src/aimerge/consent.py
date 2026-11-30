@@ -36,13 +36,20 @@ class MenuSpec:
     key: str
     title: str
     kind: str  # merge | fix
-    tiers: tuple[int, ...] = (5,)
+    # empty = levels unknown: the autonomy matrix then refuses autonomy instead of
+    # reading an uncomputed level as `rest` (change fail-closed-autonomy-levels D4)
+    tiers: tuple[int, ...] = ()
     detail: list[str] = field(default_factory=list)
     action: dict | None = None
 
 
 def _fmt_tiers(tiers) -> str:
-    return ", ".join(map(str, tiers)) if tiers else "unknown"
+    """Levels of a queue in operator text: names, never numbers, and "levels
+    unknown" rather than a silent `rest` (spec: risk-tiers; design D5 — the wording
+    comes from the tier service, so menu and matrix cannot drift apart)."""
+    from aimerge.tiers import level_phrase
+
+    return level_phrase(tiers)
 
 
 def protect_contract(plan, *, fs: str, run_id: str,
@@ -57,7 +64,7 @@ def protect_contract(plan, *, fs: str, run_id: str,
 
     lines = ["recovery point contract (nothing is created before you answer):"]
     if plan is not None and not snapshot_required(plan.entries):
-        lines.append("  none required: the queue is rest-tier only")
+        lines.append("  none required: the queue is `rest` only")
         return lines
     if fs == "btrfs":
         lines.append(f"  kind: read-only btrfs snapshot at {snap_base}/{run_id}")
@@ -109,7 +116,7 @@ def menu_specs(verdict, plan, *, world: list[str] | None = None,
     if plan is None:
         queue_text = "queue unknown: the plan could not be built"
     elif n:
-        queue_text = f"{n} package(s), tiers {_fmt_tiers(tiers)}"
+        queue_text = f"{n} package(s), {_fmt_tiers(tiers)}"
     else:
         queue_text = "0 package(s)"
     specs: list[MenuSpec] = []
@@ -242,15 +249,28 @@ def build_analysis_messages(specs: list[MenuSpec], operator_text: str,
     """Variant keys/titles and the operator text go through wrap_untrusted
     (spec: prompts): CPVs and typed text originate outside the trust boundary.
     The reply is JSON — the directive pins keys (spec: config-prompts)."""
+    # variants carry level NAMES, and a level named in the operator's text is
+    # handed over resolved: the reply must not need "which number did you mean"
+    # (spec: risk-tiers, consent-dialogue)
+    from aimerge.tiers import tier_from_text, tier_name, tier_vocabulary
+
     menu = injection.wrap_untrusted(
-        json.dumps([{"key": s.key, "title": s.title, "kind": s.kind} for s in specs],
+        json.dumps([{"key": s.key, "title": s.title, "kind": s.kind,
+                     "levels": [tier_name(t) for t in (s.tiers or ())]}
+                    for s in specs],
                    ensure_ascii=False),
         source="consent-menu")
     text = injection.wrap_untrusted(operator_text, source="operator")
-    system = (CONSENT_ANALYSIS_SYSTEM + " "
+    mentioned = tier_from_text(operator_text or "", language)
+    level_note = (f"\n\nLEVEL MENTIONED BY OPERATOR:\n{tier_name(mentioned)}"
+                  if mentioned else "")
+    system = (CONSENT_ANALYSIS_SYSTEM
+              + f" Risk tiers: {tier_vocabulary(language)}. Name a level by its tier"
+                " name only, never by a number, and never invent a tier name. "
               + prompts.language_directive(language, structured=True))
     return [{"role": "system", "content": system},
-            {"role": "user", "content": f"VARIANTS:\n{menu}\n\nOPERATOR:\n{text}"}]
+            {"role": "user",
+             "content": f"VARIANTS:\n{menu}\n\nOPERATOR:\n{text}{level_note}"}]
 
 
 _KW_RE = re.compile(r"^[\w.+-]+$")

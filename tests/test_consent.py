@@ -4,7 +4,7 @@ deterministic menu, gate-core execution, model channel, aborts."""
 import io
 import json
 
-from aimerge import consent, triage, ui
+from aimerge import consent, gate, triage, ui
 from aimerge.llm import Response, ToolCall
 from aimerge.plan import Plan, PlanEntry
 
@@ -79,6 +79,20 @@ def test_menu_empty_queue_is_honestly_zero():
     specs, _ = consent.menu_specs(triage.Verdict(triage.CLEAN), Plan(entries=[]))
     merge = next(s for s in specs if s.kind == "merge")
     assert "0 package(s)" in merge.title and "unknown" not in merge.title
+
+
+def test_unscored_fix_variants_carry_no_levels_and_are_not_auto():
+    # spec: risk-tiers (unknown is not `rest`) + design D4: an etc-update item has no
+    # plan mapping at all, and claiming `rest` for it handed AUTO to --noninteractive
+    cfg = (" * IMPORTANT: config file '/etc/portage/portage/lto' needs updating"
+           " - please use 'etc-update'")
+    verdict = _verdict(triage.Finding("config-updating", None, cfg, 9))
+    specs, _ = consent.menu_specs(verdict, PLAN_REST)
+    etc = next(s for s in specs if s.action["type"] == "etc-update")
+    assert etc.tiers == ()
+    variant = gate.Variant(key=etc.key, title=etc.title, kind=etc.kind, tiers=etc.tiers)
+    decision, reason = gate.autonomy_decision({"noninteractive": True}, variant)
+    assert decision == gate.DENY and "unknown" in reason and "rest" not in reason
 
 
 def test_menu_degraded_typed_variants_and_manual_advice():
@@ -338,6 +352,22 @@ def test_analysis_messages_carry_language_directive():
     # absent/unset language keeps an explicit English directive
     default = consent.build_analysis_messages([m], "fix world")[0]["content"]
     assert "respond in English" in default
+
+
+def test_analysis_messages_name_levels_and_resolve_operator_mention():
+    # spec: consent-dialogue + risk-tiers (name-risk-tiers): the model gets tier
+    # names and the level the operator already named is handed over resolved
+    m = consent.MenuSpec(key="merge", title="merge", kind="merge", tiers=(1, 5))
+    msgs = consent.build_analysis_messages([m], "что тут сетевого уровня?",
+                                           language="Russian")
+    user = msgs[1]["content"]
+    system = msgs[0]["content"]
+    assert '"levels": ["boot", "rest"]' in user
+    assert "LEVEL MENTIONED BY OPERATOR:\nnetwork" in user
+    assert "never invent a tier name" in system
+    # no mention -> no invented level
+    plain = consent.build_analysis_messages([m], "просто почини мир")[1]["content"]
+    assert "LEVEL MENTIONED BY OPERATOR" not in plain
 
 
 def test_parse_analysis_accepts_russian_comment_with_intact_keys():

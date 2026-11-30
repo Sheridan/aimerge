@@ -144,6 +144,18 @@ def test_llm_colors_key_not_reported_unknown(tmp_path, capsys):
     assert "unknown key" not in capsys.readouterr().err
 
 
+def test_tier_name_override_is_not_a_config_key(tmp_path, capsys):
+    # spec: risk-tiers (name-risk-tiers D7) — tier names are a contract, not config:
+    # a custom name would break input parsing, journal reading and the gradient key
+    p = tmp_path / "cfg.json"
+    p.write_text('{"tier_names": {"1": "critical"}, "tier_labels": {"ru": {}}}')
+    cfg = load_config(p)
+    err = capsys.readouterr().err
+    assert "ignoring unknown key 'tier_names'" in err
+    assert "ignoring unknown key 'tier_labels'" in err
+    assert not hasattr(cfg, "tier_names")
+
+
 def test_broken_json_raises(tmp_path):
     p = tmp_path / "cfg.json"
     p.write_text("{not json")

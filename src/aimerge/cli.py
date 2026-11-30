@@ -26,7 +26,8 @@ from aimerge.plan import build_plan, build_plan_from_output
 from aimerge import rollback as rollback_mod
 from aimerge.rollback import Protection
 from aimerge.runner import confirm, drop_flags, flag_present, run_emerge_capturing
-from aimerge.tiers import TierService, snapshot_required
+from aimerge.tiers import (TierService, level_phrase, snapshot_required, tier_name,
+                           tier_name_or_unknown)
 from aimerge import ui
 
 PRETEND_FLAGS = ("-p", "--pretend")
@@ -81,8 +82,9 @@ def _mutation_gate(mode, plan, *, audit_path=gate_mod.AUDIT_PATH, audit_fn=gate_
     tiers = tuple(sorted({e.tier for e in plan.entries})) if plan is not None else ()
     variant = gate_mod.Variant(
         key="merge",
-        title="merge queue" + (f" (tiers {tiers})" if tiers else " (tiers unknown)"),
-        risks=[f"tier {t} packages in queue" for t in tiers] or ["tiers unknown: queue not classifiable"],
+        title=f"merge queue ({level_phrase(tiers)})",
+        risks=[f"{tier_name(t)} packages in queue" for t in tiers]
+        or ["levels unknown: queue not classifiable"],
         kind="merge",
         tiers=tiers,
     )
@@ -94,6 +96,9 @@ def _mutation_gate(mode, plan, *, audit_path=gate_mod.AUDIT_PATH, audit_fn=gate_
                 "variant": "merge",
                 "kind": "merge",
                 "tiers": list(tiers),
+                # ordinal stays the machine contract, the name is added for readers
+                # of the audit log (spec: agent-loop-consent, design D4)
+                "tier_names": [tier_name_or_unknown(t) for t in tiers],
                 "decision": "apply" if verdict == gate_mod.AUTO else "denied",
                 "autonomy": verdict,
                 "reason": reason,
@@ -143,7 +148,7 @@ def _establish_protection(
     # D4: with an unresolvable plan tiers are unknown, and the spec demands
     # protection exactly then — a failed snapshot aborts either way
     if prot.failed and (plan is None or snapshot_required(plan.entries)):
-        queue = "an unresolvable queue" if plan is None else "a tier<=4 queue"
+        queue = "an unresolvable queue" if plan is None else "a queue needing a recovery point"
         print(ui.err(f"FAILED to create a recovery point for {queue}."), file=sys.stderr)
         if mode.noninteractive or not confirm_fn(
             ui.prompt(
@@ -303,33 +308,39 @@ def _read_world() -> list | None:
 
 
 def _variant_tiers(spec: dict, plan) -> tuple:
-    """Risk tier of a whitelist variant: the queue/packages it touches when
-    known, conservative (1) when the plan or the target is unknown."""
+    """Levels a whitelist variant touches (spec: risk-tiers, level of a set): the
+    whole set of levels of the packages it changes — the matrix picks the strictest
+    one and the audit can list them all (design D2). Empty means unknown: no plan,
+    or no plan mapping for what the variant edits (design D3: unknown is neither
+    `rest` nor an invented `boot`)."""
     from aimerge.plan import package_of
 
     if plan is None:
-        return (1,)
+        return ()
     action = spec.get("action") or {}
     if action.get("type") == "command":
-        # emaint world: whole-set metadata; deselect: the named world member,
-        # resolved through the plan when it is part of the queue
+        # emaint world: whole-set metadata — consent.build_specs scores that as the
+        # boot level (the world file is the whole set), so this path says the same;
+        # deselect: the named world member, scored through the plan when it is queued
         from aimerge.tiers import package_of as _pk
+        name = action.get("name")
         atom = (action.get("slots") or {}).get("atom")
-        if action.get("name") == "emerge-deselect" and atom:
+        if name == "emerge-deselect" and atom:
             key = _pk(atom)
-            tiers = [e.tier for e in plan.entries if package_of(e.cpv) == key]
-            if tiers:
-                return (max(tiers),)
-        return (1,)
+            return tuple(sorted({e.tier for e in plan.entries
+                                 if package_of(e.cpv) == key}))
+        if name == "emaint-fix-world":
+            return (1,)
+        return ()  # a command with nothing to score against the plan: unknown
     if action.get("type") == "etc-update":
-        return (1,)  # an arbitrary config file: no plan mapping, be cautious
+        return ()  # an arbitrary config file: no plan mapping to score it
     keys = set()
     if action.get("type") == "overlay-copy":
         keys.add(package_of(action["cpv"]))
     for line in action.get("lines", []):
         keys.add(package_of(line))
-    tiers = [e.tier for e in plan.entries if not keys or package_of(e.cpv) in keys]
-    return (max(tiers),) if tiers else (1,)
+    return tuple(sorted({e.tier for e in plan.entries
+                         if not keys or package_of(e.cpv) in keys}))
 
 
 def _apply_action(action: dict, *, run, etc_dir: str = "/etc/portage", overlay_root=None,
@@ -465,7 +476,7 @@ def _incident_flow(
         variants.append(
             gate_mod.Variant(
                 key=s["key"], title=s["title"], pros=[s.get("rationale", "")], cons=[],
-                risks=[f"affects tier {tiers[0]}"], kind="fix", tiers=tiers,
+                risks=[f"affects {level_phrase(tiers)}"], kind="fix", tiers=tiers,
                 action=bound(s),
             )
         )
@@ -480,8 +491,8 @@ def _incident_flow(
             if not autos:
                 print(
                     ui.info(
-                        "consent gate: auto-repair refused at tiers "
-                        f"{_variant_tiers(specs[0], plan)} — run interactively or pass "
+                        "consent gate: auto-repair refused at "
+                        f"{level_phrase(_variant_tiers(specs[0], plan))} — run interactively or pass "
                         "--i-understand-what-i-am-doing-and-take-full-responsibility-for-consequences"
                     ),
                     file=sys.stderr,
@@ -491,6 +502,9 @@ def _incident_flow(
             verdict, reason = gate_mod.autonomy_decision(mode_dict, v)
             if not gate_mod.audit(
                 {"mode": mode_dict, "variant": v.key, "kind": "fix",
+                 # the machine contract stays the ordinal, the name is for readers
+                 "tiers": list(v.tiers),
+                 "tier_names": [tier_name_or_unknown(t) for t in v.tiers],
                  "decision": "apply", "autonomy": verdict, "reason": reason},
                 audit_path,
             ):
@@ -1177,7 +1191,7 @@ def main(
         return code
 
     queue_tiers = sorted({e.tier for e in plan.entries}) if plan is not None else []
-    tiers_note = f" (queue tiers: {', '.join(map(str, queue_tiers))})" if queue_tiers else ""
+    tiers_note = f" (queue {level_phrase(queue_tiers)})"
     if ask and not interactive and not mode.noninteractive:
         # -a without a terminal to run the dialog on: legacy one-shot Proceed?
         if not confirm(ui.prompt(f"Proceed?{tiers_note} [y/N] ")):

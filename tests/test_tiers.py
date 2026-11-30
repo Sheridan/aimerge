@@ -4,12 +4,21 @@ import pytest
 
 from aimerge.llm import LLMError, Response
 from aimerge.tiers import (
+    TIER_NAMES,
+    UNKNOWN_TIER_NAME,
     TierService,
     distribution,
+    level_of,
+    level_phrase,
     most_critical,
     noninteractive_auto_allowed,
     package_of,
     snapshot_required,
+    tier_from_text,
+    tier_label,
+    tier_name,
+    tier_name_or_unknown,
+    tier_vocabulary,
 )
 from aimerge.tiers import Classification
 
@@ -98,10 +107,106 @@ def _c(*tiers):
 def test_consumer_helpers():
     assert distribution(_c(5, 5, 1)) == {5: 2, 1: 1}
     assert most_critical(_c(5, 2, 4)) == 2
+    assert most_critical(_c()) is None  # empty set: unknown, not a crash
     assert snapshot_required(_c(5, 4)) is True
     assert snapshot_required(_c(5, 5)) is False
+
+
+# ------- the level of a SET (spec: risk-tiers, change fail-closed-autonomy-levels)
+
+
+@pytest.mark.parametrize("tiers,expected", [
+    ((5,), 5),
+    ((1, 5), 1),          # a queue with boot in it is not a rest queue
+    ((3, 5), 3),
+    ((4, 2, 5), 2),
+    ((), None),           # unknown is not rest
+    ((7,), None),         # garbage makes the whole set unknown
+    ((None,), None),
+])
+def test_level_of_is_the_strictest_level(tiers, expected):
+    assert level_of(tiers) == expected
+
+
+def test_level_of_ignores_input_order():
+    # the contract is the strictest level, not the last or the largest number
+    assert level_of((5, 1)) == level_of((1, 5)) == 1
+
+
+def test_level_phrase_names_levels_or_says_unknown():
+    phrase = level_phrase((5, 1))
+    assert "boot" in phrase and "rest" in phrase and "1" not in phrase
+    empty = level_phrase(())
+    assert "unknown" in empty and "rest" not in empty
 
 
 def test_noninteractive_autonomy_rule():
     assert noninteractive_auto_allowed(_c(5)[0]) is True
     assert noninteractive_auto_allowed(_c(1)[0]) is False
+
+
+# ------------- tier vocabulary (change name-risk-tiers, task 1.3) -------------
+
+
+@pytest.mark.parametrize(
+    ("tier", "name"),
+    [(1, "boot"), (2, "shell"), (3, "network"), (4, "display"), (5, "rest")],
+)
+def test_tier_names_round_trip(tier, name):
+    assert tier_name(tier) == name
+    assert tier_from_text(name, "English") == tier
+
+
+@pytest.mark.parametrize(("text", "tier"), [("boot", 1), ("BOOT", 1), ("shell-login", 2),
+                                            ("shell_login", 2), ("network", 3)])
+def test_tier_token_is_case_and_separator_insensitive(text, tier):
+    assert tier_from_text(text, "English") == tier
+
+
+@pytest.mark.parametrize(
+    ("text", "tier"),
+    [("тир 1", 1), ("tier 1", 1), ("уровень 2", 2), ("Tier=5", 5), ("тир 6", None)],
+)
+def test_numbered_tier_still_parses(text, tier):
+    assert tier_from_text(text, "Russian") == tier
+
+
+def test_ambiguous_or_foreign_words_are_not_a_tier():
+    # a wrong tier drives a mutation scenario: silence beats a guess (design D6)
+    assert tier_from_text("restricted-пакеты обновить", "Russian") is None
+    assert tier_from_text("критичный пакет", "Russian") is None
+    assert tier_from_text("важные изменения", "Russian") is None
+    assert tier_from_text("boot и rest вместе", "English") is None
+    assert tier_from_text("", "English") is None
+
+
+@pytest.mark.parametrize(("text", "tier"), [
+    ("сетевой уровень", 3),
+    ("оставь только rest", 5),
+    ("что по графическому входу", 4),
+    ("загрузочные пакеты", 1),
+])
+def test_russian_labels_parse(text, tier):
+    assert tier_from_text(text, "Russian") == tier
+
+
+def test_labels_localized_token_is_not():
+    assert tier_label(3, "Russian") == "сеть и ssh"
+    assert tier_label(3, "English") == "network"
+    assert tier_label(3, "German") == "network"  # unknown language -> token
+
+
+def test_unknown_levels_report_instead_of_raising():
+    assert tier_name(0) == UNKNOWN_TIER_NAME
+    assert tier_name(6) == UNKNOWN_TIER_NAME
+    assert tier_name_or_unknown(None) == UNKNOWN_TIER_NAME
+    assert tier_name_or_unknown("3") == "network"
+    assert tier_name_or_unknown("network") == "network"
+    assert tier_name_or_unknown(object()) == UNKNOWN_TIER_NAME
+
+
+def test_vocabulary_covers_every_level():
+    vocab = tier_vocabulary("Russian")
+    for name in TIER_NAMES.values():
+        assert name in vocab
+    assert "загрузочный" in vocab  # localized form rides the same source

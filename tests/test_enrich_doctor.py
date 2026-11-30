@@ -42,15 +42,21 @@ def _plan():
 
 def test_plan_digest_lists_tiers_and_gaps():
     digest = plan_digest(_plan(), estimate=lambda cpv: 90 if "glibc" in cpv else None)
-    assert "tier 1: 1 pkg(s)" in digest
+    # levels are signed by name, never by number (spec: risk-tiers, name-risk-tiers)
+    assert "boot: 1 pkg(s)" in digest
+    assert "tier 1" not in digest
     assert "1min 30s" in digest
     assert "without genlop data" in digest
     assert "lower bound" in digest
 
 
 def test_doctor_warns_on_critical_and_silent_on_rest_only():
-    warnings = doctor_report(_plan(), estimate=lambda cpv: 60)
+    report = doctor_report(_plan(), estimate=lambda cpv: 60)
+    warnings = [l for l in report if "doctor" not in l]
     assert any("sys-libs/glibc-2.42" in w for w in warnings)
+    # the level is named, never numbered (spec: run-reporting, name-risk-tiers)
+    assert warnings[0].lstrip().startswith("boot:")
+    assert "at boot in queue" in report[0] and "tier<=3" not in report[0]
     quiet = Plan(entries=[PlanEntry("app-editors/vim-9.1", 5, "llm")])
     assert doctor_report(quiet, estimate=lambda cpv: 1) == []
 
@@ -65,11 +71,11 @@ def test_is_mass_update():
 def test_plan_digest_tier_gradient_on_tty_plain_on_pipe():
     tty = TTY()
     digest = plan_digest(_plan(), estimate=None, stream=tty)
-    assert "\x1b[31m  tier 1:" in digest
-    assert "\x1b[2m  tier 5:" in digest
+    assert "\x1b[31m  boot:" in digest
+    assert "\x1b[2m  rest:" in digest
     assert digest.count("\x1b[0m") == 2
     plain = plan_digest(_plan(), estimate=None, stream=io.StringIO())
-    assert "\x1b" not in plain and "tier 1: 1 pkg(s)" in plain
+    assert "\x1b" not in plain and "boot: 1 pkg(s)" in plain
 
 
 def test_doctor_report_tier_gradient_on_tty_plain_on_pipe():
@@ -165,3 +171,42 @@ def test_parse_summary_reply_accepts_russian_human_fields():
     summary, findings = parse_summary_reply(
         '{"summary": "Обновление openssl: перезапустить службы", "findings": []}')
     assert summary.startswith("Обновление openssl") and findings == []
+
+
+def test_summary_input_names_levels_and_carries_the_vocabulary():
+    # spec: risk-tiers (design D5) — the model sees tier names, never ordinals
+    from aimerge.enrich import build_plan_summary_messages
+
+    messages = build_plan_summary_messages(_plan(), "core digest", language="Russian")
+    user = messages[1]["content"]
+    system = messages[0]["content"]
+    assert '"tier": "boot"' in user and '"tier": "rest"' in user
+    assert '"tier": 1' not in user
+    for name in ("boot", "shell", "network", "display", "rest"):
+        assert name in system
+
+
+def test_summary_input_carries_the_severity_slice():
+    # spec: run-reporting — the capped plan-triage slice rides the same call
+    from aimerge.enrich import build_plan_summary_messages
+
+    messages = build_plan_summary_messages(
+        _plan(), "core digest", severity_slice="!!! blocker: dev-libs/jemalloc slot conflict")
+    user = messages[1]["content"]
+    assert "[severity-slice]" in user
+    assert "dev-libs/jemalloc slot conflict" in user
+
+
+def test_summary_with_invented_level_is_a_schema_failure():
+    # spec: risk-tiers — a tier outside the vocabulary never reaches the operator
+    from aimerge.enrich import parse_summary_reply
+
+    for reply in ('{"summary": "осторожно, tier 7!", "findings": []}',
+                  '{"summary": "это tier critical", "findings": []}'):
+        summary, findings = parse_summary_reply(reply)
+        assert summary == "" and findings == []
+    ok, _ = parse_summary_reply('{"summary": "осторожно, boot-пакеты", "findings": []}')
+    assert ok.startswith("осторожно")
+    # a plain word that is not a tier claim does not drop the summary
+    ok2, _ = parse_summary_reply('{"summary": "уровень риска низкий", "findings": []}')
+    assert ok2.startswith("уровень")

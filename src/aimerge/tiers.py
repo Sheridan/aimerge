@@ -38,12 +38,198 @@ DEFAULT_HINTS: dict[str, int] = {
     "x11-base/xorg-drivers": 4,
 }
 
+# Canonical risk-tier vocabulary (spec: risk-tiers, change name-risk-tiers D0/D1).
+# The ordinal stays the machine contract (comparisons, color gradient, cache,
+# run.plan); the name is what the operator and the model are shown. This module
+# is the only place where the pair is defined — renderers and prompts go through
+# tier_name()/tier_label()/tier_vocabulary() instead of spelling out names.
+TIER_NAMES: dict[int, str] = {
+    1: "boot",
+    2: "shell",
+    3: "network",
+    4: "display",
+    5: "rest",
+}
+
+# Conversational form, for prose already written in the operator's language
+# (design D2): deterministic console lines always carry the ASCII token.
+TIER_LABELS: dict[str, dict[int, str]] = {
+    "Russian": {
+        1: "загрузочный",
+        2: "вход в shell",
+        3: "сеть и ssh",
+        4: "графический вход",
+        5: "остальное",
+    },
+}
+
+# What a level breaks — the one-line reading of the scale, also the prompt vocabulary.
+TIER_MEANING: dict[int, str] = {
+    1: "can make the host unbootable",
+    2: "can make shell login impossible",
+    3: "can break the network subsystem and ssh login",
+    4: "can make the graphical session impossible to start",
+    5: "everything else",
+}
+
+UNKNOWN_TIER_NAME = "unknown tier"
+
+# Doctor line tail per level: the name says how bad, this says what exactly.
+TIER_WARNING: dict[int, str] = {
+    1: "critical subsystem, changes can make the host unbootable",
+    2: "critical subsystem, changes can break shell login",
+    3: "critical subsystem, changes can break the network and ssh login",
+}
+
+# Stems of the localized labels, matched as word prefixes (design D6). Deliberately
+# no entry for vague words ("критичный", "важный", "опасный"): a wrong tier is worse
+# than an unrecognized reply, because it can drive a mutation scenario.
+_LABEL_STEMS: dict[str, dict[int, tuple[str, ...]]] = {
+    "Russian": {
+        1: ("загрузочн", "загрузк"),
+        2: ("shell", "шелл", "логин в шелл"),
+        3: ("сет",),
+        4: ("граф",),
+        5: ("остальн", "проч"),
+    },
+}
+
+_NUMBER_WORDS = r"(?:тир|тира|тире|tier|tiers|уровень|уровня|уровне)"
+
+
+def tier_name(tier: int) -> str:
+    """Canonical ASCII name of a level; an unknown level never raises."""
+    return TIER_NAMES.get(tier, UNKNOWN_TIER_NAME)
+
+
+def tier_name_or_unknown(value) -> str:
+    """Name for any value (int, str, None, garbage) — reporting must not crash."""
+    if isinstance(value, str) and value in TIER_NAMES.values():
+        return value
+    try:
+        tier = int(value)
+    except (TypeError, ValueError):
+        return UNKNOWN_TIER_NAME
+    return tier_name(tier)
+
+
+def level_of(tiers) -> int | None:
+    """The level of a SET of packages (spec: risk-tiers, change
+    fail-closed-autonomy-levels D1): the strictest level present, i.e. the lowest
+    ordinal — 1 is stricter than 5, so `max()` was never the strict level.
+
+    `None` means "unknown": an empty set, or one holding anything outside the
+    vocabulary. Strictness rules must never read unknown as `rest`, which is how a
+    queue containing `boot` used to pass as a rest queue."""
+    known = []
+    for value in (tiers or ()):
+        try:
+            tier = int(value)
+        except (TypeError, ValueError):
+            return None  # garbage in the set is not a licence to relax
+        if tier not in TIER_NAMES:
+            return None
+        known.append(tier)
+    return min(known) if known else None
+
+
+def level_phrase(tiers) -> str:
+    """Levels as words for operator text (design D5): "levels boot, rest", or
+    "levels unknown" when they were not computed — never a silent `rest`.
+    Deterministic console text keeps the ASCII tokens (name-risk-tiers D2)."""
+    values = list(tiers or ())
+    if not values:
+        return "levels unknown"
+
+    def ordinal(value):
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return 0
+
+    names = []
+    for value in sorted(values, key=ordinal):
+        name = tier_name_or_unknown(value)
+        names.append("unknown" if name == UNKNOWN_TIER_NAME else name)
+    return "levels " + ", ".join(names)
+
+
+def tier_label(tier: int, language: str = "English") -> str:
+    """Localized conversational label; English falls back to the token itself."""
+    return TIER_LABELS.get(language, {}).get(tier, tier_name(tier))
+
+
+def tier_vocabulary(language: str = "English") -> str:
+    """One-line scale for prompts: name = what it breaks (spec: risk-tiers)."""
+    parts = []
+    for tier in sorted(TIER_NAMES):
+        label = tier_label(tier, language)
+        label_part = f" ({label})" if label != tier_name(tier) else ""
+        parts.append(f"{tier_name(tier)}{label_part} = {TIER_MEANING[tier]}")
+    return "; ".join(parts)
+
+
+def _normalize(text: str) -> str:
+    return re.sub(r"[-_]+", " ", str(text).lower())
+
+
+_TIER_MENTION = re.compile(
+    r"(?:^|[\s(\[])(?:tiers?|тира|тиры|тир)\s*[:=]?\s*([^\s,.;:)]+)", re.IGNORECASE
+)
+
+
+def unknown_tier_reference(text: str, language: str = "English") -> str | None:
+    """The first level a model reply claims that the vocabulary does not know
+    (`tier 7`, `tier: critical`) — spec: risk-tiers, change name-risk-tiers.
+
+    Deliberately narrow: only an explicit tier word followed by a token counts.
+    Dropping a whole summary over an incidental word would be a worse failure
+    than letting prose through, so anything ambiguous resolves as "no claim"."""
+    for m in _TIER_MENTION.finditer(str(text or "")):
+        token = m.group(1).strip("`\"'()[]!.,;:?" + "—")
+        if not token:
+            continue
+        if re.fullmatch(r"\d+", token):
+            if int(token) not in TIER_NAMES:
+                return token
+            continue
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", token) and tier_from_text(token) is None:
+            return token  # an ASCII word where a canonical name belongs
+    return None
+
+
+def tier_from_text(text: str, language: str = "English") -> int | None:
+    """Level named in free operator text (design D6): the ASCII token (any case,
+    hyphens/underscores ignored), `тир N`/`tier N`, or a localized label matched on
+    its stem. Ambiguous or absent mentions give None — never a guess."""
+    norm = _normalize(text)
+    m = re.search(rf"{_NUMBER_WORDS}\s*[:=]?\s*([1-5])\b", norm)
+    if m:
+        return int(m.group(1))
+    words = re.findall(r"[0-9a-zа-яё]+", norm)
+    found = {tier for tier, name in TIER_NAMES.items() if name in words}
+    stems = _LABEL_STEMS.get(language, {})
+    for tier, stem_set in stems.items():
+        if any(word.startswith(stem) for word in words for stem in stem_set):
+            found.add(tier)
+    if len(found) == 1:
+        return found.pop()
+    return None
+
+
+def classify_scale() -> str:
+    """The scale the classifier is told: the operator's own wording, keyed by the
+    ordinal the JSON answer carries (design D1 — no second copy of the scale that
+    could drift from what the console says)."""
+    return "; ".join(f"{tier} `{tier_name(tier)}` = {TIER_MEANING[tier]}"
+                     for tier in sorted(TIER_NAMES))
+
+
 CLASSIFY_SYSTEM = (
-    "You classify Gentoo packages into risk tiers: "
-    "1 can make the host unbootable; 2 can break shell login; "
-    "3 can break network/ssh login; 4 can break graphical login; 5 everything else. "
-    "Answer ONLY JSON: {\"tier\": <int 1-5>, \"reason\": \"<short>\"}. "
-    "When unsure between tiers, answer the lower number."
+    "You classify Gentoo packages into risk levels: " + classify_scale() + ". "
+    "Answer ONLY JSON: {\"tier\": <int 1-5>, \"reason\": \"<short>\"}, where tier is "
+    "the ordinal of the level you chose. In `reason`, call the level by its name. "
+    "When unsure between two levels, answer the lower ordinal."
 )
 
 
@@ -145,8 +331,10 @@ def distribution(classifications) -> Counter:
     return Counter(c.tier for c in classifications)
 
 
-def most_critical(classifications) -> int:
-    return min(c.tier for c in classifications)
+def most_critical(classifications) -> int | None:
+    """Strictest level of a set of classifications — `level_of` over its tiers
+    (empty set -> None, "unknown", instead of raising)."""
+    return level_of([c.tier for c in classifications])
 
 
 def snapshot_required(classifications) -> bool:
@@ -155,5 +343,7 @@ def snapshot_required(classifications) -> bool:
 
 
 def noninteractive_auto_allowed(classification: Classification) -> bool:
-    """--noninteractive autonomy: only rest-tier without responsibility flag."""
-    return classification.tier == 5
+    """--noninteractive autonomy for a single package: rest only. The matrix
+    decides over a SET through level_of() — a queue is not rest because one
+    package in it is (spec: risk-tiers, change fail-closed-autonomy-levels)."""
+    return level_of((classification.tier,)) == 5

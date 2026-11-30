@@ -28,10 +28,12 @@ class Variant:
     title: str
     pros: list[str] = field(default_factory=list)
     cons: list[str] = field(default_factory=list)
-    risks: list[str] = field(default_factory=list)  # each mentions tier, e.g. "kernel tier 1"
+    risks: list[str] = field(default_factory=list)  # each names a level, e.g. "kernel at level boot"
     kind: str = "fix"  # fix | rollback | investigate
     action: Callable[[], object] = lambda: None
-    tiers: tuple[int, ...] = (5,)
+    # empty = the levels were not computed: strictness rules treat that as unknown,
+    # never as `rest` (spec: risk-tiers, change fail-closed-autonomy-levels D4)
+    tiers: tuple[int, ...] = ()
 
 
 def render(variants: list[Variant], *, stream=None) -> str:
@@ -58,12 +60,16 @@ def render(variants: list[Variant], *, stream=None) -> str:
 
 def autonomy_decision(mode: dict, variant: Variant) -> tuple[str, str]:
     """mode flags -> AUTO/ASK/DENY + human-readable justification (shown in all
-    cases; responsibility mode is the only fully autonomous one)."""
+    cases; responsibility mode is the only fully autonomous one). The level is
+    named, never numbered (spec: risk-tiers, agent-loop-consent)."""
+    from aimerge.tiers import level_of, level_phrase
+
+    levels = level_phrase(variant.tiers)
     if mode.get("responsibility"):
         return AUTO, (
             "--i-understand-what-i-am-doing-and-take-full-responsibility-for-consequences:"
-            f" autonomous apply at all tiers "
-            f"(queue tiers {variant.tiers or (5,)}, kind={variant.kind}); "
+            f" autonomous apply at every level "
+            f"(queue {levels}, kind={variant.kind}); "
             "recovery point verification still required before mutations"
         )
     if variant.kind == "rollback":
@@ -74,13 +80,15 @@ def autonomy_decision(mode: dict, variant: Variant) -> tuple[str, str]:
             " to automate)"
         )
     if mode.get("noninteractive"):
-        if variant.tiers and max(variant.tiers) == 5 and variant.kind in ("fix", "merge"):
+        if level_of(variant.tiers) == 5 and variant.kind in ("fix", "merge"):
             # "merge": the CLI's own mutation gate reuses this matrix (D1 of
-            # wire-autonomy-gate); rest-tier queues are as safe as rest-tier fixes
+            # wire-autonomy-gate). The level of a set is its STRICTEST level, so a
+            # queue holding `boot` and `rest` is a boot queue: AUTO means every
+            # package here is rest (spec: risk-tiers, fail-closed-autonomy-levels)
             what = "merge" if variant.kind == "merge" else "auto-repair"
-            return AUTO, f"--noninteractive: rest-tier {what} allowed"
+            return AUTO, f"--noninteractive: {what} at `rest` allowed"
         return DENY, (
-            f"--noninteractive: refusing auto-{variant.kind} at tiers {variant.tiers}; "
+            f"--noninteractive: refusing auto-{variant.kind} at {levels}; "
             "run interactively or pass "
             "--i-understand-what-i-am-doing-and-take-full-responsibility-for-consequences"
         )

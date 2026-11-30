@@ -4,7 +4,16 @@ import json
 import pytest
 
 from aimerge import ui
-from aimerge.gate import Variant, autonomy_decision, gate, render
+from aimerge.gate import (
+    ASK,
+    AUTO,
+    DENY,
+    Variant,
+    audit,
+    autonomy_decision,
+    gate,
+    render,
+)
 
 
 class TTY(io.StringIO):
@@ -21,6 +30,91 @@ def scripted(*answers):
         except StopIteration:
             raise EOFError
     return fn
+
+
+def test_audit_entries_carry_names_and_stay_readable_without_them(tmp_path):
+    # spec: agent-loop-consent — the audit line keeps the ordinal and adds the
+    # name; lines written before the change (no `tier_names`) still parse (D4)
+    import json
+
+    ap = tmp_path / "decisions.log"
+    audit({"variant": "merge", "kind": "merge", "tiers": [5],
+           "tier_names": ["rest"], "decision": "apply"}, ap)
+    audit({"variant": "merge", "kind": "merge", "tiers": [5],
+           "decision": "apply"}, ap)  # a pre-change line
+    lines = [json.loads(l) for l in ap.read_text().splitlines()]
+    assert lines[0]["tier_names"] == ["rest"] and lines[0]["tiers"] == [5]
+    assert "tier_names" not in lines[1] and lines[1]["tiers"] == [5]
+
+
+def test_autonomy_reason_names_levels_not_numbers():
+    # spec: risk-tiers / agent-loop-consent: verdicts speak in tier names
+    v = Variant(key="m", title="merge", kind="merge", tiers=(1,))
+    verdict, reason = autonomy_decision({"noninteractive": True}, v)
+    assert verdict == DENY
+    assert "at levels boot" in reason and "tier" not in reason
+    ok, why = autonomy_decision({"noninteractive": True},
+                                Variant(key="m", title="m", kind="merge", tiers=(5,)))
+    assert ok == AUTO and "`rest`" in why and "tier 5" not in why
+    _v, resp = autonomy_decision({"responsibility": True}, v)
+    assert "queue levels boot" in resp
+
+
+def test_autonomy_needs_every_level_to_be_rest():
+    # spec: risk-tiers (level of a set) / agent-loop-consent (MATRIX): a queue is
+    # not rest because one package in it is — the strictest level decides
+    ni = {"noninteractive": True}
+    verdicts = {tiers: autonomy_decision(ni, Variant("m", "t", kind="merge", tiers=tiers))[0]
+                for tiers in [(5,), (5, 1), (3, 5), (2,), (1, 5), ()]}
+    assert verdicts[(5,)] == AUTO
+    assert verdicts[(5, 1)] == DENY and verdicts[(1, 5)] == DENY  # input order is not strictness
+    assert verdicts[(3, 5)] == DENY and verdicts[(2,)] == DENY
+    assert verdicts[()] == DENY  # unknown is not rest
+
+
+def test_autonomy_denial_of_mixed_queue_names_every_level():
+    # spec: agent-loop-consent — refusal says what is in the queue
+    verdict, reason = autonomy_decision({"noninteractive": True},
+                                        Variant("m", "t", kind="merge", tiers=(1, 5)))
+    assert verdict == DENY
+    assert "boot" in reason and "rest" in reason and "tier" not in reason
+
+
+def test_autonomy_of_unknown_levels_says_unknown_not_rest():
+    # spec: agent-loop-consent — an unset level must not read as `rest` (D3)
+    for mode in ({"noninteractive": True}, {"responsibility": True}):
+        verdict, reason = autonomy_decision(mode, Variant("m", "t", kind="merge"))
+        assert "rest" not in reason and "unknown" in reason
+    verdict, _ = autonomy_decision({"noninteractive": True}, Variant("m", "t", kind="merge"))
+    assert verdict == DENY
+
+
+def test_variant_without_levels_is_not_rest_by_default():
+    # design D4: the default is "unknown", so a call site that forgets tiers
+    # loses autonomy instead of gaining it
+    assert Variant("m", "t", kind="merge").tiers == ()
+    assert autonomy_decision({"noninteractive": True}, Variant("m", "t", kind="merge"))[0] == DENY
+
+
+def test_interactive_mixed_queue_still_asks():
+    # spec: agent-loop-consent «Интерактив не ухудшается»: tightening noninteractive
+    # must not add a question to the interactive consent flow
+    verdict, reason = autonomy_decision({}, Variant("m", "t", kind="merge", tiers=(1, 5)))
+    assert verdict == ASK and "human" in reason
+
+
+def test_responsibility_still_autonomous_on_mixed_queue():
+    verdict, reason = autonomy_decision({"responsibility": True},
+                                        Variant("m", "t", kind="merge", tiers=(1, 5)))
+    assert verdict == AUTO and "boot" in reason and "rest" in reason
+
+
+def test_render_names_levels_in_risk_lines():
+    # risk lines come from callers as prose; the menu itself adds no numbers
+    v = Variant(key="m", title="merge queue (levels boot)", kind="merge",
+                risks=["boot packages in queue"], tiers=(1,))
+    text = render([v])
+    assert "boot packages in queue" in text and "tier" not in text
 
 
 def audit_lines(path):

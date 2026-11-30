@@ -546,3 +546,67 @@ sudo aimerge -auDN @world          # в TTY; находка конфликта s
 #     обрывался: «!!! 'sys-firmware/edk2-bin-202608_p1' is not a valid package atom».
 cp -a /var/lib/portage/world.bak.$$ /var/lib/portage/world   # вернуть мир
 ```
+
+## Имена risk-tiers в выводе и во вводе (name-risk-tiers)
+
+Живой хост, только чтение (прогон `-p` и consent-диалог с отказом; мутаций нет).
+Экза из рабочего дерева: `/home/sheridan/development/emerge-ai/.venv/bin/aimerge`
+(установленный `/usr/bin/aimerge` — сборка до изменения, там ещё номера).
+
+```bash
+# 1. дайджест плана и doctor: уровни названы именами, номеров нет
+sudo AIMERGE_CONFIG=/tmp/no-llm.json /…/.venv/bin/aimerge -p @system
+#   aimerge plan digest:
+#     boot: 44 pkg(s) — sys-devel/gnuconfig-20260517, sys-apps/baselayout-2.18-r1, …
+#     shell: 5 pkg(s) — app-shells/bash-5.3_p20-r1, sys-apps/coreutils-9.12, …
+#     network: 1 pkg(s) — sys-apps/iproute2-7.2.0
+#   aimerge doctor: 50 package(s) at boot, shell, network in queue (total estimate ~36min 58s):
+#     boot: sys-apps/baselayout-2.18-r1 — critical subsystem, changes can make the host unbootable
+#   grep -c 'tier [0-9]|tier<=|tiers [[' по всему выводу → 0
+
+# 2. consent-диалог: оператор называет уровень словом (нужен TTY)
+printf 'оставь только сетевой уровень\nq\n' | sudo script -qec "/…/.venv/bin/aimerge -a app-editors/vim" /dev/null
+#   [1] merge the queue as shown (5 package(s), levels rest; 2 finding(s) stay unresolved)
+#   ответ модели: «…очередь относится к rest, поэтому фильтр «только сетевой уровень»
+#     дал бы пустой набор: отбрасывать нечего…» — имя из реплики понято, встречи
+#     «уточните номер» нет; затем «q» → «operator aborted; nothing changed»
+```
+
+## Отказ автономности на смешанной очереди (fail-closed-autonomy-levels)
+
+Живой хост. Прогон без мутаций: матрица отказывает до merge, точка восстановления
+создаётся и тут же удаляется. Экза из рабочего дерева
+(`/home/sheridan/development/emerge-ai/.venv/bin/aimerge`), потому что
+`/usr/bin/aimerge` — сборка до изменения.
+
+```bash
+# смешанная очередь: baselayout = boot, vim = rest (уровни взяты из кэша тиров)
+sudo -E /…/.venv/bin/aimerge --noninteractive app-editors/vim sys-apps/baselayout
+echo $?   # 7
+```
+
+Ожидаемое (проверено 2026-11-29, run 8842795cf259):
+
+```
+aimerge: running: emerge app-editors/vim sys-apps/baselayout --pretend
+  boot: 1 pkg(s) — sys-apps/baselayout-2.18-r1
+  rest: 5 pkg(s) — dev-util/xxd-2025.08.24-r1, … app-editors/vim-9.2.1275, …
+aimerge: running: btrfs subvolume snapshot -r / /.snapshots/aimerge/8842795cf259
+aimerge: packages at protected levels are queued: sys-apps/baselayout-2.18-r1 (boot)
+aimerge: autonomy gate: merge blocked — --noninteractive: refusing auto-merge at
+  levels boot, rest; run interactively or pass
+  --i-understand-what-i-am-doing-and-take-full-responsibility-for-consequences
+aimerge: running: btrfs subvolume delete /.snapshots/aimerge/8842795cf259
+```
+
+Что смотреть:
+
+- `grep -n 'aimerge: running:'` — ровно один `emerge` и тот с `--pretend`: до мутаций
+  дело не дошло (до изменения эта же очередь получала AUTO и мёржила baselayout);
+- в обосновании отказа названы оба уровня и нет номеров (`grep -c 'tier [0-9]|tiers [[0-9]'`
+  по выводу → 0);
+- снэпшот удалён: `btrfs subvolume list /.snapshots | grep aimerge` — пусто.
+
+Половину AUTO (`rest`-очередь проходит) живьём не проверять: это настоящий merge.
+Она закрыта юнит-проверками `test_mutation_gate_rest_tier_audits_and_allows` и
+`test_autonomy_needs_every_level_to_be_rest`.

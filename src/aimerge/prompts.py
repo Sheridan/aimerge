@@ -13,6 +13,20 @@ ENV_RULES_DIR = "AIMERGE_PROMPTS_DIR"
 FALLBACK_RULES_DIR = "prompts"
 INSTALL_RULES_DIR = "/usr/share/aimerge/prompts"
 
+# The risk-level vocabulary belongs to the tier service, not to the rule files
+# (spec: risk-tiers, change name-risk-tiers D1): a rule file carries this token and
+# prompt assembly fills it in, so what the model is told cannot drift from what the
+# console prints. Doubled braces so a literal-looking marker survives plain rule text.
+TIER_VOCABULARY_TOKEN = "{{tier_vocabulary}}"
+
+
+def fill_tier_vocabulary(text: str, language: str | None = None) -> str:
+    """Replace the vocabulary token with the tier service's scale (D1). A rule file
+    without the token is returned unchanged; the token is never left in a prompt."""
+    from aimerge.tiers import tier_vocabulary  # local: prompts stay cheap to import
+
+    return text.replace(TIER_VOCABULARY_TOKEN, tier_vocabulary(language))
+
 PLAIN_TEXT_DIRECTIVE = (
     "Answer in plain text only, as if printed to a terminal: no markdown markup "
     "(no headings, **bold**, *italics*, `code`, links, tables or rules)."
@@ -95,7 +109,7 @@ def assemble_system_prompt(rules: str, context: dict) -> str:
     return (
         "You are aimerge, an assistant wrapped around Gentoo's emerge. "
         "Follow these rules strictly.\n\n"
-        f"{rules}\n\n"
+        f"{fill_tier_vocabulary(rules, context.get('language'))}\n\n"
         "# Machine context\n"
         f"init: {context['init']}\n"
         f"root filesystem: {context['root_fs']}\n"
