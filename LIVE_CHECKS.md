@@ -768,3 +768,63 @@ aimerge:   stopping now leaves them at the conservative level (fail-closed)
 `wayland-sessions`, `xgreeters`) добавлены к служебным следам правила, 185 записей
 `source: heuristic` из кэша вычищены: правило выводит их заново, модель для этого не
 зовётся. Открытый хвост — версия правила в самой записи кэша (`tasks.md` этого change'а).
+
+### Безвопросный прогон за потолком остаётся fail-closed (задача 6.3)
+
+`-uDN @world` — это 148 пакетов (обновления мира), `-p @world` без `-uDN` — 686 (весь
+набор): прогоны 6.2 и 6.3 поэтому разной величины.
+
+```bash
+sudo env AIMERGE_CONFIG=/root/aimerge-ceiling.json \
+  .venv/bin/aimerge --noninteractive -uDN @world
+```
+
+Проверено 2026-11-30: rc 7, wall 418 с.
+
+```
+aimerge: closed before the model: 2 hint, 1 cache, 2 heuristic
+aimerge: the loop stops at 3 call(s) of model work; 140 package(s) sit past it, and what
+  is past it stays conservative unless the operator says otherwise
+aimerge: classification budget reached — 8 of 148 package(s) have a level, in 50s
+aimerge:   140 package(s) still have no level; continuing costs up to 3 more call(s)
+aimerge:   stopping now leaves them at the conservative level (fail-closed)
+aimerge: autonomy gate: merge blocked — --noninteractive: refusing auto-merge at levels
+  boot, rest; run interactively or pass --i-understand-what-i-am-doing-and-take-…
+```
+
+- вопросов нет, предварительный итог напечатан; дайджест мутационного прогона уходит в
+  stderr и содержит `levels by source: fallback 140, llm 3, heuristic 2, hint 2, cache 1`;
+- `running:` в логе один — `emerge -uDN @world --pretend`; точка восстановления создана
+  и тотчас удалена (`btrfs subvolume snapshot -r` → `subvolume delete`), мутаций нет;
+- в журнале гейта — `decision: denied`, `tiers: [1, 5]`, `tier_names: ["boot", "rest"]`.
+
+### Вопрос на границе разбора (задача 6.4)
+
+Терминал под `script` (иначе интерактив не определяется), ответы подаются заранее; на
+consent-диалоге — EOF, поэтому прогон ничего не меняет.
+
+```bash
+printf 'да\nдовольно\n' | script -qec "sudo env LC_ALL=C.UTF-8 \
+  AIMERGE_CONFIG=/root/aimerge-ceiling.json .venv/bin/aimerge -uDN @world" /tmp/live64a.log
+printf 'остальное rest\n' | script -qec "… тот же прогон …" /tmp/live64b.log
+```
+
+Проверено 2026-11-30:
+
+- **A («да», затем «довольно»)** — первый итог `11 of 148 package(s) have a level, in
+  54s`, вопрос `продолжать разбор? [y] продолжить · [N] довольно · или назовите
+  уровень, например "остальное rest" или "sys-apps/portage boot": `; после «да» — ещё три
+  обращения и второй итог `14 of 148 … in 1min 59s` с тем же вопросом; «довольно»
+  остановило цикл, остаток получил conservative уровень;
+- **B («остальное rest»)** — `levels by source: operator 131, cache 12, llm 3, hint 2`:
+  остаток разбора закрыт уровнем оператора, новых обращений к модели не было;
+- вместе с уровнем напечатано закрепление: `to keep it, declare it in
+  /etc/portage/aimerge/tiers/rest/: "gui-apps/wl-clipboard-2.3.0" (+130 more) — one
+  package per line; aimerge never writes there`;
+- consent-диалог задан отдельно и уже после ответа на вопрос разбора — `merge the queue
+  as shown (148 package(s), levels boot, display, rest; 7 finding(s) stay unresolved)`;
+  на EOF — `interrupted; nothing changed`, код 130, `running:` в логе один (только
+  план-фаза), точка восстановления не создана;
+- в кэше нет ни одной записи `operator`, `fallback` или `declared` — только `llm`,
+  `heuristic` и записи, появившиеся до появления поля `source`; `/etc/portage/aimerge`
+  не создан и не изменён (был пуст — стал пуст).
