@@ -828,3 +828,43 @@ printf 'остальное rest\n' | script -qec "… тот же прогон �
 - в кэше нет ни одной записи `operator`, `fallback` или `declared` — только `llm`,
   `heuristic` и записи, появившиеся до появления поля `source`; `/etc/portage/aimerge`
   не создан и не изменён (был пуст — стал пуст).
+
+### Объявленные уровни и правило без модели (задача 2.7)
+
+Объявления — в `AIMERGE_TIERS_DIR=/tmp/aimerge-tiers` (боевой `/etc/portage/aimerge`
+не создаётся), конфиг с `"endpoint": null` — так модель не может ответить вовсе, и
+уровень двигают только объявление, подсказка, кэш и правило.
+
+```bash
+printf 'app-text/tree\n' | sudo tee /tmp/aimerge-tiers/network/manual
+printf 'x11-base/xorg-server\n' | sudo tee /tmp/aimerge-tiers/display/manual
+printf 'gui-wm/hyprland\n' | sudo tee /tmp/aimerge-tiers/rest/manual
+sudo env AIMERGE_TIERS_DIR=/tmp/aimerge-tiers AIMERGE_CONFIG=/root/aimerge-noendpoint.json \
+  .venv/bin/aimerge -p @world
+```
+
+Проверено 2026-11-30 (rc 0, wall 678 с — почти всё на резолв):
+
+```
+aimerge plan digest:
+  levels by source: fallback 445, heuristic 183, cache 43, hint 12, declared 3
+  445 pkg(s) were not researched and sit at the conservative level
+```
+
+| пакет | было | стало |
+|---|---|---|
+| `app-text/tree-2.2.1` | запись кэша `tier 5` (rest) | `tier 3` со способом `declared` |
+| `x11-base/xorg-server-21.1.26` | разбирался бы правилом/моделью | `tier 4` со способом `declared` |
+| `gui-wm/hyprland-0.57.2` | `fallback` (`boot`) | `tier 5` со способом `declared` |
+
+- `grep -c 'sending request'` → 0, сметы и строк прогресса нет: без модели обещать
+  модель нечего (спека progress-logging: «Модель недоступна — смета не врёт»);
+- предупреждений о объявлениях нет, пустая строка в файле объявления — тоже не ошибка;
+- запись `app-text/tree` в кэше осталась прежней (`tier 5`, помечена как запись до
+  появления `source`) — объявление её не перезаписало; в кэше вообще нет записей
+  `declared` и `operator`. Строгий случай «ключ кэша совпал и проиграл объявлению»
+  покрыт тестом `test_a_declaration_beats_a_measured_cache_record_and_leaves_it`;
+- кэш вырос с 59 до 242 записей: 183 из них — `heuristic`, выведенные правилом заново
+  (проверка 2.7 и нашла дефект: ветка «нет клиента» стояла перед правилом, и хост без
+  эндпоинта терял 183 пакета, которые правило умеет закрывать само; исправлено, тест
+  `test_the_rule_answers_on_a_host_without_a_model`).
