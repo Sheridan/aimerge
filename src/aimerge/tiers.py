@@ -761,16 +761,18 @@ class TierService:
         if record is not None:
             return Classification(cp, record["tier"], SOURCE_CACHE, record.get("reason", ""),
                                   evidence=evidence.source)
-        if self.client is None:
-            return self._fallback(cp, "no LLM client", evidence)
         if leaf is not None:
             # the deterministic rule spoke (D1): cached like any other answer and
             # marked with where it came from, so a later run can tell a rule from
-            # a model
+            # a model. It sits above the client check on purpose: the rule reads the
+            # host, not the endpoint, so a machine without a model keeps the answer
+            # it is entitled to instead of falling back to `boot` by default
             self._store(cp, leaf.tier, leaf.reason, evidence=evidence, summary=summary,
                         source=SOURCE_HEURISTIC)
             return Classification(cp, leaf.tier, SOURCE_HEURISTIC, leaf.reason,
                                   evidence=evidence.source)
+        if self.client is None:
+            return self._fallback(cp, "no LLM client", evidence)
         if evidence.available and summary is None:
             summary = deps_summary(evidence)
         prior = self.prior_level(cp, evidence)
