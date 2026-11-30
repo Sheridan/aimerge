@@ -582,6 +582,12 @@ def classify_queue(cpvs, tier_service, *, context=None, system_atoms=None,
             # neither the correction nor a cached level is written from it
             chosen = set(targets)
             for cpv in targets:
+                # the ledger wants this row too: a level the operator named is part
+                # of the run's answers, signed as theirs (spec: «Слово оператора
+                # отделено от слова модели»)
+                tier_service.note(cpv, Classification(
+                    package_of(cpv), level, SOURCE_OPERATOR,
+                    "named by the operator in this run, not researched", "none"))
                 decided[cpv] = PlanEntry(cpv=cpv, tier=level,
                                          tier_source=SOURCE_OPERATOR,
                                          tier_evidence="none")

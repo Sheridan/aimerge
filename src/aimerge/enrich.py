@@ -108,7 +108,8 @@ def parse_summary_reply(reply: str, language: str = "English") -> tuple[str, lis
 
 
 def plan_digest(plan, estimate=genlop_estimate, stream=None, summarize=None,
-                severity_slice: str = "", language: str = "English") -> str:
+                severity_slice: str = "", language: str = "English",
+                answers_path: str | None = None) -> str:
     """Short human digest shown after emerge's own pretend output. Tier lines get
     the fixed risk gradient when the stream is a color TTY (design D2).
 
@@ -116,7 +117,10 @@ def plan_digest(plan, estimate=genlop_estimate, stream=None, summarize=None,
     returning text: its answer is appended after the deterministic core, which
     stays byte-identical. Any seam failure degrades silently to the core
     (enrichment must never break emerge's own flow). `severity_slice` (spec:
-    plan-triage) is the capped degraded-plan evidence block riding the call."""
+    plan-triage) is the capped degraded-plan evidence block riding the call.
+    `answers_path` names the run's level-answers document, and only names it: the
+    digest points at the justifications instead of reciting them (spec:
+    run-reporting, «Отчёт ссылается, а не пересказывает»)."""
     stream = sys.stdout if stream is None else stream
     dist = plan.distribution
     lines = ["aimerge plan digest:"]
@@ -133,6 +137,10 @@ def plan_digest(plan, estimate=genlop_estimate, stream=None, summarize=None,
         lines.append("  levels by source: " + ", ".join(
             f"{source} {sources[source]}"
             for source in sorted(sources, key=lambda name: (-sources[name], name))))
+    if answers_path:
+        # and where each level's justification can be read (spec: run-reporting,
+        # «Отчёт ссылается, а не пересказывает»): a path, never the text
+        lines.append(f"  level justifications: {answers_path}")
     unresearched = sources.get("fallback", 0)
     if unresearched:
         # the consequence named, not just the distribution (spec: progress-logging,

@@ -14,6 +14,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -101,6 +102,13 @@ TIER_SOURCES: tuple[str, ...] = (
     SOURCE_DECLARED, SOURCE_HINT, SOURCE_CACHE, SOURCE_HEURISTIC,
     SOURCE_LLM, SOURCE_OPERATOR, SOURCE_FALLBACK,
 )
+
+# The levels nobody reasoned about (change tier-answer-aggregate D6): the aggregate
+# marks these rows deterministic, so a rule's text or a dictionary entry is never
+# quoted back to the operator as the model's opinion. A cache hit is NOT in here: its
+# own record says whether a model or a rule wrote it (`obtained`).
+DETERMINISTIC_SOURCES: frozenset[str] = frozenset(
+    {SOURCE_DECLARED, SOURCE_HINT, SOURCE_HEURISTIC, SOURCE_OPERATOR, SOURCE_FALLBACK})
 
 # Doctor line tail per level: the name says how bad, this says what exactly.
 TIER_WARNING: dict[int, str] = {
@@ -603,6 +611,11 @@ class TierService:
         # a time, and the file stays a complete JSON document (spec: «Параллельная
         # классификация не портит кэш»)
         self._write_lock = threading.Lock()
+        # what the service answered in THIS run, per package (change
+        # tier-answer-aggregate D6): the aggregate is built from this, so an
+        # answer read from the cache of an earlier run carries its reason too
+        self._ledger: dict[str, dict] = {}
+        self._ledger_lock = threading.Lock()
 
     # ------------------------------- cache I/O --------------------------------
 
@@ -737,6 +750,65 @@ class TierService:
 
     # ------------------------------- classify ---------------------------------
 
+    def note(self, atom_or_cpv: str, cls: Classification, *,
+             evidence: PackageEvidence | None = None,
+             summary: dict | None = None, answer: dict | None = None,
+             obtained: str | None = None) -> Classification:
+        """Write what was answered about this package into the run's ledger
+        (change tier-answer-aggregate D2/D6) and hand back the classification.
+
+        The ledger is memory of this run only — never the cache file: the document
+        it feeds is a snapshot of one plan, while the cache holds what was measured
+        under a flag layout. An answer read from an earlier run's cache arrives here
+        too, which is how a package the model was never asked about in this run
+        still carries a reason (spec: «Ответ из кэша прошлого прогона не безымянный»).
+
+        `obtained` names who produced a cached answer — the cache keeps its own
+        provenance, and a level a rule wrote months ago must not read as the words
+        of a model.
+        """
+        why: dict = {}
+        facts = summary or {}
+        for key in ("dependents", "dependencies"):
+            if isinstance(facts.get(key), int):
+                why[key] = facts[key]
+        for key in ("in_system", "in_world"):
+            if facts.get(key):
+                why[key] = list(facts[key])[:EVIDENCE_LIST_CAP]
+                if facts.get(f"{key}_more"):
+                    why[f"{key}_more"] = facts[f"{key}_more"]
+        if evidence is not None and evidence.available:
+            enabled = [f for f in flag_state(evidence.iuse, evidence.use_state)
+                       if f.startswith("+")]
+            why["enabled_flags"] = len(enabled)
+            why["in_system_set"] = bool(evidence.in_system)
+        entry = {
+            "cpv": str(atom_or_cpv), "cp": cls.cp, "tier": cls.tier,
+            "tier_name": tier_name(cls.tier), "source": cls.source,
+            "evidence": cls.evidence, "reason": cls.reason, "why": why,
+            # deterministic means the text is ours: no model reasoned about this
+            # package, so nothing in its row may be quoted as an opinion (spec:
+            # «Детерминированный уровень не притворяется мнением модели»)
+            "deterministic": cls.source in DETERMINISTIC_SOURCES
+            or (obtained or cls.source) in DETERMINISTIC_SOURCES,
+        }
+        if obtained:
+            entry["obtained"] = obtained
+        # `answer` is the model's own JSON, and it is only there when a model said
+        # something: a deterministic level carries no answer
+        if answer:
+            entry["answer"] = answer
+        with self._ledger_lock:
+            self._ledger[cls.cp] = entry
+        return cls
+
+    def ledger(self) -> list[dict]:
+        """What this run answered, in the order it was answered (the aggregate's
+        rows). Empty when nothing was classified — that is a normal run, not an
+        error."""
+        with self._ledger_lock:
+            return [dict(entry) for entry in self._ledger.values()]
+
     def classify(
         self,
         atom_or_cpv: str,
@@ -749,18 +821,28 @@ class TierService:
         declaration = self.declared(atom_or_cpv)
         if declaration is not None:
             # the operator's word about this host: no snapshot, no key, no model
-            return Classification(cp, declaration.tier, SOURCE_DECLARED,
-                                  f"declared by the operator in {declaration.origin}")
+            return self.note(atom_or_cpv,
+                             Classification(cp, declaration.tier, SOURCE_DECLARED,
+                                            f"declared by the operator in {declaration.origin}"))
         if cp in self.hints:
             # a hint needs no snapshot and no model (spec: risk-tiers)
-            return Classification(cp, self.hints[cp], SOURCE_HINT,
-                                  "deterministic nomenclature")
+            return self.note(atom_or_cpv,
+                             Classification(cp, self.hints[cp], SOURCE_HINT,
+                                            "deterministic nomenclature"))
         if evidence is None:
             evidence = unavailable_evidence(atom_or_cpv, in_system=in_system_set)
         record = self.lookup(atom_or_cpv, evidence)
         if record is not None:
-            return Classification(cp, record["tier"], SOURCE_CACHE, record.get("reason", ""),
-                                  evidence=evidence.source)
+            # the record carries its own provenance: a `cache` row answers a "why"
+            # with whatever was stored, and `obtained` says who stored it
+            obtained = str(record.get("source") or SOURCE_LLM)
+            return self.note(
+                atom_or_cpv,
+                Classification(cp, record["tier"], SOURCE_CACHE, record.get("reason", ""),
+                               evidence=evidence.source),
+                evidence=evidence, summary=summary or record.get("deps_summary") or {},
+                answer=(record.get("answer") or {}) if obtained == SOURCE_LLM else {},
+                obtained=obtained)
         if leaf is not None:
             # the deterministic rule spoke (D1): cached like any other answer and
             # marked with where it came from, so a later run can tell a rule from
@@ -769,10 +851,12 @@ class TierService:
             # it is entitled to instead of falling back to `boot` by default
             self._store(cp, leaf.tier, leaf.reason, evidence=evidence, summary=summary,
                         source=SOURCE_HEURISTIC)
-            return Classification(cp, leaf.tier, SOURCE_HEURISTIC, leaf.reason,
-                                  evidence=evidence.source)
+            return self.note(atom_or_cpv,
+                             Classification(cp, leaf.tier, SOURCE_HEURISTIC, leaf.reason,
+                                            evidence=evidence.source),
+                             evidence=evidence, summary=summary)
         if self.client is None:
-            return self._fallback(cp, "no LLM client", evidence)
+            return self.conservative(atom_or_cpv, "no LLM client", evidence)
         if evidence.available and summary is None:
             summary = deps_summary(evidence)
         prior = self.prior_level(cp, evidence)
@@ -784,14 +868,20 @@ class TierService:
                 ]
             )
         except LLMError as exc:
-            return self._fallback(cp, f"LLM unavailable: {exc}", evidence)
+            return self.conservative(atom_or_cpv, f"LLM unavailable: {exc}", evidence)
         parsed = _parse_tier_json(resp.content)
         if parsed is None:
-            return self._fallback(cp, "unparseable model answer", evidence)
+            return self.conservative(atom_or_cpv, "unparseable model answer", evidence)
         tier, reason = parsed
-        self._store(cp, tier, reason, evidence=evidence, summary=summary,
-                    answer=_answer_json(resp.content))
-        return Classification(cp, tier, SOURCE_LLM, reason, evidence=evidence.source)
+        answer = _answer_json(resp.content)
+        self._store(cp, tier, reason, evidence=evidence, summary=summary, answer=answer)
+        # only the parsed answer is remembered: whatever the model wrapped around the
+        # JSON — reasoning, prose, a second attempt — stays outside the aggregate and
+        # therefore outside everything the aggregate is fed into (spec:
+        # «Классификация изолирована от общего контекста»)
+        return self.note(atom_or_cpv,
+                         Classification(cp, tier, SOURCE_LLM, reason, evidence=evidence.source),
+                         evidence=evidence, summary=summary, answer=answer)
 
     def _store(
         self,
@@ -834,7 +924,8 @@ class TierService:
                      evidence: PackageEvidence | None = None) -> Classification:
         """The conservative level from outside the service (the plan loop needs it
         when the budget ran out — spec: «Обращения к модели ограничены потолком»)."""
-        return self._fallback(package_of(atom_or_cpv), reason, evidence)
+        cp = package_of(atom_or_cpv)
+        return self.note(atom_or_cpv, self._fallback(cp, reason, evidence), evidence=evidence)
 
     @staticmethod
     def _fallback(cp: str, reason: str, evidence: PackageEvidence | None = None) -> Classification:
@@ -1092,6 +1183,92 @@ def _suspect_entries(text: str) -> int:
     """How many records a corrupt file looks like it held — best effort: the point
     is that the operator learns the size of the loss, not an exact count."""
     return str(text or "").count('"tier"')
+
+
+# ----------------------- the aggregate of one run's answers --------------------
+
+# Change tier-answer-aggregate D2/D3: one document per run, one row per package,
+# the strict end first so that a cut removes the safe tail and never a `boot`.
+ANSWER_DOC_VERSION = 1
+ANSWER_BANNER = "\n[capped; полный текст: {path}]"
+
+
+def answer_document(rows, *, run_id: str = "", generated: str | None = None) -> dict:
+    """The run's answers as one document (D2). `rows` are the ledger entries the
+    service collected — level, who said it, the reason and the compressed
+    evidence. Sorted from the strictest level to `rest`, because the document is
+    truncated from its tail later and that tail has to be the harmless part.
+
+    Nothing here invents a reason: a deterministic level carries the deterministic
+    text the rule produced, and an answer of the model carries the model's own JSON
+    (spec: «Детерминированный уровень не притворяется мнением модели»)."""
+    ordered = sorted(rows, key=lambda row: (row.get("tier", 1), row.get("cp", "")))
+    return {
+        "version": ANSWER_DOC_VERSION,
+        "run_id": run_id,
+        "generated": generated or time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "packages": ordered,
+        "truncated": False,
+        "dropped": 0,
+    }
+
+
+def cap_answers(doc: dict, budget_bytes: int, path: str | None = None) -> dict:
+    """Fit the document into a byte budget by dropping whole packages from its tail
+    (D3): no partial rows, and the strict end is never what goes — the rows are
+    already sorted from the strictest level to `rest`, so the last row is the least
+    interesting one. `truncated` and `dropped` say what happened, and the caller adds
+    the banner pointing at the full document the way a degraded plan does.
+
+    The count is honest (whole packages, not characters) because the operator has to
+    tell "the model said nothing about the rest" from "the rest was not sent"
+    (spec: «Агрегат усечения не теряет строгого»)."""
+    capped = dict(doc)
+    packages = list(doc.get("packages") or [])
+    capped["packages"] = packages
+
+    def fits(candidate: dict) -> bool:
+        return len(json.dumps(candidate, ensure_ascii=False).encode()) <= budget_bytes
+
+    if budget_bytes > 0 and fits(capped):
+        return capped
+    dropped = 0
+    while packages and not fits(capped):
+        packages = packages[:-1]
+        dropped += 1
+        capped["packages"] = packages
+        capped["truncated"] = True
+        capped["dropped"] = dropped
+    return capped
+
+
+def answers_block(doc: dict, budget_bytes: int, path: str | None = None) -> str:
+    """The document as it is handed to a model: capped JSON, and when it was capped a
+    banner naming the full file (the same shape as a severity slice of a degraded
+    plan — D4: the context gets what fits, the disk keeps everything)."""
+    capped = cap_answers(doc, budget_bytes, path)
+    body = json.dumps(capped, ensure_ascii=False)
+    return body + (ANSWER_BANNER.format(path=path) if capped.get("truncated") else "")
+
+
+def strict_slice(doc: dict, cap_rows: int = 12, reason_chars: int = 120,
+                 path: str | None = None) -> str:
+    """The strict end of the document as a few lines (D4): for a context that must
+    carry evidence about a failure but never the whole document — a degraded plan
+    references its artifact, and so does an incident about levels.
+
+    Only levels stricter than `rest` are named: `rest` is not a finding, and a
+    slice of the safe tail would push the interesting rows out."""
+    strict = [row for row in doc.get("packages") or () if int(row.get("tier", 5)) < 5]
+    lines = []
+    for row in strict[:cap_rows]:
+        reason = " ".join(str(row.get("reason", "")).split())[:reason_chars]
+        lines.append(f"  {row.get('cpv')} — {row.get('tier_name')} ({row.get('source')})"
+                     + (f" — {reason}" if reason else ""))
+    if len(strict) > cap_rows:
+        tail = f"  … +{len(strict) - cap_rows} more package(s) stricter than rest"
+        lines.append(tail + (f", full document: {path}" if path else ""))
+    return "\n".join(lines)
 
 
 # ------------------- consumer helpers (spec: single source of truth) -----------

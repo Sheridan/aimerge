@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import os
 import re
 import sys
@@ -20,15 +21,16 @@ from aimerge.flags import OWN_FLAG_HELP, parse_own_flags
 from aimerge import changelog, config_edit, consent as consent_mod, digest, etcupdate, journal, news as news_mod, triage, whitelist
 from aimerge import gate as gate_mod, init_check
 from aimerge import overlay as overlay_mod
-from aimerge.incident import build_incident
+from aimerge.incident import build_incident, with_tier_answers
 from aimerge.llm import LLMClient, LLMError, LimitExhausted
 from aimerge.plan import (TierBudget, acquire_context, build_plan,
                           build_plan_from_output, source_counts)
 from aimerge import rollback as rollback_mod
 from aimerge.rollback import Protection
 from aimerge.runner import confirm, drop_flags, flag_present, run_emerge_capturing
-from aimerge.tiers import (TierService, level_phrase, read_declarations,
-                           snapshot_required, tier_name, tier_name_or_unknown)
+from aimerge.tiers import (TierService, answer_document, answers_block, level_phrase,
+                           read_declarations, snapshot_required, tier_name,
+                           tier_name_or_unknown)
 from aimerge import ui
 
 PRETEND_FLAGS = ("-p", "--pretend")
@@ -800,6 +802,13 @@ def _post_run_digest(run, output, config_path, runs_dir, verbose: bool = False) 
             else:
                 print(text, file=sys.stderr)
             run.changelog = ui.strip_ansi(text)
+            if run.tier_answers:
+                # the changelog digest points at the levels' justifications instead of
+                # pasting them in (spec: run-reporting, «Отчёт ссылается, а не
+                # пересказывает»)
+                ref = f"risk-level justifications: {run.tier_answers}"
+                print(ui.info(ref), file=sys.stderr)
+                run.changelog += "\n" + ref
         except Exception as exc:
             print(ui.warn(f"changelog digest skipped: {exc}"), file=sys.stderr)
 
@@ -967,16 +976,19 @@ def main(
     cfg = None
     tier_service = None
     artifact_path = None
+    # the run's level answers (change tier-answer-aggregate): the document on disk
+    # and the same document fitted to the context budget
+    answers_path = None
+    answers_text = None
+    answers_doc = None
     severity_slice = ""
     verdict = None
     # plan-triage (spec): the full plan-phase text is a run artifact on every
     # rc == 0 plan phase, clean included; the deterministic verdict exists
     # without an LLM and is stored before any enrichment can fail.
     try:
-        artifact_path = state.plan_artifact_path(run, runs_dir)
-        os.makedirs(os.path.dirname(artifact_path), exist_ok=True)
-        with open(artifact_path, "w") as fh:
-            fh.write(ui.strip_ansi(output))
+        artifact_path = state.write_run_artifact(
+            run, runs_dir, state.PLAN_ARTIFACT, ui.strip_ansi(output))
         verdict = triage.scan(output, emerge_args)
         run.triage = verdict.to_dict()
         if verdict.degraded:
@@ -1028,6 +1040,23 @@ def main(
             "sources": dict(source_counts(plan.entries)),
         }
         state.save_run(run, runs_dir)
+        # the answers the levels rest on, one document per run (spec: risk-tiers,
+        # «Ответ классификации образует агрегат прогона»). A run that classified
+        # nothing — no endpoint to ask, an empty queue — leaves no file, and nobody
+        # who reads such a run treats the missing file as damage.
+        if cfg.endpoint:
+            try:
+                answers_doc = answer_document(tier_service.ledger(), run_id=run.run_id)
+                if answers_doc["packages"]:
+                    answers_path = state.write_run_artifact(
+                        run, runs_dir, state.ANSWERS_ARTIFACT,
+                        json.dumps(answers_doc, ensure_ascii=False, indent=1))
+                    answers_text = answers_block(
+                        answers_doc, consent_mod.TIER_ANSWER_BUDGET, answers_path)
+                    run.tier_answers = answers_path
+                    state.save_run(run, runs_dir)
+            except OSError as exc:  # an unwritable runs dir is not a failed plan
+                print(ui.warn(f"tier answers not written: {exc}"), file=sys.stderr)
         summarize = None
         if cfg.endpoint:  # LLM summary atop the deterministic core (spec: run-reporting)
             _llm = LLMClient(cfg, verbose=verbose)
@@ -1037,7 +1066,8 @@ def main(
 
         print(plan_digest(plan, stream=plan_stream, summarize=summarize,
                           severity_slice=severity_slice,
-                          language=cfg.resolved_language()), file=plan_stream)
+                          language=cfg.resolved_language(),
+                          answers_path=answers_path), file=plan_stream)
         if is_mass_update(emerge_args, plan):
             for line in doctor_report(plan, stream=sys.stderr):
                 print(line, file=sys.stderr)
@@ -1086,8 +1116,9 @@ def main(
             # deep read-only analysis only on degradation (design D6): -p keeps
             # zero questions (interactive=False -> ask_operator unavailable),
             # touches nothing and cannot change the exit code
-            run.incident = triage.plan_incident(emerge_args, verdict, severity_slice,
-                                                log_path=artifact_path)
+            run.incident = with_tier_answers(
+                triage.plan_incident(emerge_args, verdict, severity_slice,
+                                     log_path=artifact_path), answers_doc, answers_path)
             from aimerge.sandbox import DEFAULT_JAIL_ROOTS, Sandbox
             sandbox = Sandbox(
                 roots=tuple(DEFAULT_JAIL_ROOTS)
@@ -1120,6 +1151,11 @@ def main(
                         + ((os.path.dirname(artifact_path),) if artifact_path else ())
                     ),
                     repairs=run.consent_repairs,
+                    # the run's answers, already capped (spec: risk-tiers, «Агрегат
+                    # читает советчик согласия»): a "why this level?" gets the row,
+                    # not a guess. Same directory as the plan artifact, so the jail
+                    # that lets the channel read the plan lets it read this too.
+                    tier_answers=answers_text,
                 )
                 consent_analyze = dialogue.analyze
             except LLMError as exc:
@@ -1283,7 +1319,8 @@ def main(
     try:
         rc, output = run_emerge_capturing(merge_args, emerge_binary=emerge_binary)
         while rc != 0:  # failure -> agent -> consent gate -> apply -> retry (spec: agent-loop-consent)
-            run.incident = build_incident(rc, output, merge_args)
+            run.incident = with_tier_answers(
+                build_incident(rc, output, merge_args), answers_doc, answers_path)
             state.transition(run, state.INCIDENT, runs_dir)
             proposal = _maybe_agent(
                 run, config_path, agent_fn, verbose=verbose, interactive=interactive

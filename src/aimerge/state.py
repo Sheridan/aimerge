@@ -12,6 +12,12 @@ from aimerge.flags import Mode
 
 RUNS_DIR = "/var/lib/aimerge/runs"
 
+# The two artifacts every run may leave in its own directory: the full text of the
+# plan phase (spec: plan-triage) and the answers the levels were built on
+# (spec: risk-tiers, «Ответ классификации образует агрегат прогона»).
+PLAN_ARTIFACT = "plan-output.txt"
+ANSWERS_ARTIFACT = "tier-answers.json"
+
 VERSION_CHECK = "VERSION_CHECK"
 PLAN = "PLAN"
 PROTECT = "PROTECT"
@@ -55,6 +61,10 @@ class RunState:
     # spend (change tier-classification-throughput): the settings of the
     # classification, not of the merge
     classification: dict | None = None
+    # path of the run's risk-level answers document (change tier-answer-aggregate).
+    # Optional in both directions: a run that classified nothing has no file, and a
+    # run saved before this field existed reads back with None.
+    tier_answers: str | None = None
     consent_repairs: list = field(default_factory=list)  # pre-merge consent fixes
     # (spec: consent-dialogue; deliberately not in `repair` — REPAIR_LIMIT
     #  counts the autonomous post-merge loop only)
@@ -86,7 +96,26 @@ def plan_artifact_path(run: RunState, runs_dir: str | Path = RUNS_DIR) -> str:
     """Where the full plan-phase text lives (spec: plan-triage, design D4): a
     per-run subdirectory next to the flat state JSON; the state layout of
     runs_dir itself is untouched."""
-    return str(Path(runs_dir) / run.run_id / "plan-output.txt")
+    return str(Path(runs_dir) / run.run_id / PLAN_ARTIFACT)
+
+
+def tier_answers_artifact_path(run: RunState, runs_dir: str | Path = RUNS_DIR) -> str:
+    """Where the run's risk-level answers live (spec: risk-tiers, «Ответ
+    классификации образует агрегат прогона»). A path is only a name: a run from
+    before this file existed, or one that classified nothing, simply has no file
+    there, and reading such a run is not an error."""
+    return str(Path(runs_dir) / run.run_id / ANSWERS_ARTIFACT)
+
+
+def write_run_artifact(run: RunState, runs_dir: str | Path, name: str,
+                       text: str) -> str:
+    """One artifact of one run, written into the run's own directory. The single
+    way these files are created: the plan text and the level answers used to have
+    their own copy of "mkdir -p and write", and a third one was next."""
+    path = Path(runs_dir) / run.run_id / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return str(path)
 
 
 def save_run(run: RunState, runs_dir: str | Path = RUNS_DIR) -> Path:

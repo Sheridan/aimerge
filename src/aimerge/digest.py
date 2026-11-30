@@ -40,4 +40,10 @@ def post_run_digest(run, emerge_output: str) -> str:
     if prot.get("snapshot") or prot.get("archive"):
         actions.append("recovery point created and cleaned up after success")
     lines.append("  agent actions: " + ("; ".join(actions) if actions else "none"))
+    # where the levels of the researched packages were justified (spec: run-reporting,
+    # «Обоснования рядом»). Only the path: the digest references the document, it does
+    # not recite it, and a run that classified nothing has nothing to name.
+    answers = getattr(run, "tier_answers", None)
+    if answers:
+        lines.append(f"  risk-level justifications: {answers}")
     return "\n".join(lines)

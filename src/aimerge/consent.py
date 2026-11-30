@@ -245,10 +245,16 @@ CONSENT_ANALYSIS_SYSTEM = (
 
 
 def build_analysis_messages(specs: list[MenuSpec], operator_text: str,
-                            language: str = "English") -> list[dict]:
+                            language: str = "English",
+                            tier_answers: str | None = None) -> list[dict]:
     """Variant keys/titles and the operator text go through wrap_untrusted
     (spec: prompts): CPVs and typed text originate outside the trust boundary.
-    The reply is JSON — the directive pins keys (spec: config-prompts)."""
+    The reply is JSON — the directive pins keys (spec: config-prompts).
+
+    `tier_answers` is the run's level document, already fitted to its budget by
+    the caller (change tier-answer-aggregate D4): it is a third named field,
+    untrusted like the rest, because a `reason` is a model's text and a CPV came
+    from a resolver. It rides once per round, never twice in one."""
     # variants carry level NAMES, and a level named in the operator's text is
     # handed over resolved: the reply must not need "which number did you mean"
     # (spec: risk-tiers, consent-dialogue)
@@ -264,13 +270,52 @@ def build_analysis_messages(specs: list[MenuSpec], operator_text: str,
     mentioned = tier_from_text(operator_text or "", language)
     level_note = (f"\n\nLEVEL MENTIONED BY OPERATOR:\n{tier_name(mentioned)}"
                   if mentioned else "")
-    system = (CONSENT_ANALYSIS_SYSTEM
+    answers = ""
+    system_extra = ""
+    if tier_answers:
+        answers = ("\n\nTIER ANSWERS:\n"
+                   + injection.wrap_untrusted(tier_answers, source="tier-answers"))
+        system_extra = (
+            " When the input carries TIER ANSWERS, that document is what the levels "
+            "of this run rest on: answer a question about a level from the package's "
+            "own row — its level, the way it was obtained (llm, cache, heuristic, "
+            "hint, declared, operator, fallback) and its reason — and say which way "
+            "it was. If the document says it was capped, name the file path it gives "
+            "instead of guessing at what is missing. Never present a deterministic "
+            "level as if the model had reasoned it out."
+        )
+    system = (CONSENT_ANALYSIS_SYSTEM + system_extra
               + f" Risk tiers: {tier_vocabulary(language)}. Name a level by its tier"
                 " name only, never by a number, and never invent a tier name. "
               + prompts.language_directive(language, structured=True))
     return [{"role": "system", "content": system},
             {"role": "user",
-             "content": f"VARIANTS:\n{menu}\n\nOPERATOR:\n{text}{level_note}"}]
+             "content": f"VARIANTS:\n{menu}\n\nOPERATOR:\n{text}{level_note}{answers}"}]
+
+
+# What makes an operator's reply a question about levels (design D4): the words
+# of the level vocabulary are already covered by `tier_from_text`, these are the
+# shape of a "why" and the shape of a package name.
+ANSWER_TRIGGERS = ("why", "почему", "зачем", "отчего", "за что", "reason", "justif",
+                   "обоснов", "level", "tier", "тир", "уровн", "risk")
+CP_RE = re.compile(r"\b[a-z0-9][a-z0-9._+-]*/[a-z0-9][a-z0-9._+-]*")
+TIER_ANSWERS_MARKER = "TIER ANSWERS:"
+# the document's own share of the context, deliberately smaller than the dialogue's
+# whole history budget: an answer about levels must not crowd the plan out
+TIER_ANSWER_BUDGET = 8_000
+
+
+def touches_levels(text: str, language: str = "English") -> bool:
+    """Does this reply ask about a level (or name a package, which in a consent
+    menu is almost always about whether to merge it)? Deliberately generous: the
+    cost of an extra document is a few kilobytes once per dialogue, the cost of
+    missing one is an advisor that answers from a counter."""
+    from aimerge.tiers import tier_from_text
+
+    if tier_from_text(text or "", language):
+        return True
+    low = str(text or "").lower()
+    return any(marker in low for marker in ANSWER_TRIGGERS) or bool(CP_RE.search(low))
 
 
 _KW_RE = re.compile(r"^[\w.+-]+$")
@@ -337,7 +382,8 @@ class ConsentDialogue:
     HISTORY_BUDGET = 24_000  # serialized chars before compression kicks in
 
     def __init__(self, client, *, language: str = "English", sandbox=None,
-                 max_rounds: int = 6, repairs: list | None = None):
+                 max_rounds: int = 6, repairs: list | None = None,
+                 tier_answers: str | None = None):
         self.client = client
         self.language = language
         # sandbox None keeps the channel tool-free (tests, jail-less hosts)
@@ -346,6 +392,10 @@ class ConsentDialogue:
         # the live run.consent_repairs list: the history digest names the
         # fixes applied through the menu since the run began
         self.repairs = repairs if repairs is not None else []
+        # the run's level answers, already fitted to their own budget by the caller
+        # (change tier-answer-aggregate D4): sent to a round that asks about levels,
+        # and not sent again while the history still carries it
+        self.tier_answers = tier_answers
         # one entry per round: [user, assistant/tool exchange..., assistant]
         self.rounds: list[list[dict]] = []
 
@@ -355,8 +405,25 @@ class ConsentDialogue:
         except Exception as exc:  # the menu, not the run, absorbs a bad round
             return f"consent analysis unavailable ({exc})", []
 
+    def _answers_for(self, text) -> str | None:
+        """The level document for this round, or nothing (design D4): it is worth
+        sending when the operator's reply is about levels or names a package, and it
+        is sent once per dialogue — the history carries it afterwards, so a later
+        round reads the same answers instead of paying for them twice. Once
+        `HISTORY_BUDGET` compresses the round that carried it, the document goes
+        again: compressed history is a digest, not the justifications."""
+        if not self.tier_answers or not touches_levels(text, self.language):
+            return None
+        visible = self.rounds if len(self.rounds) <= 2 else self.rounds[-2:]
+        for rnd in visible:
+            for message in rnd:
+                if TIER_ANSWERS_MARKER in str(message.get("content") or ""):
+                    return None
+        return self.tier_answers
+
     def _round(self, text, specs):
-        pair = build_analysis_messages(specs, text, language=self.language)
+        pair = build_analysis_messages(specs, text, language=self.language,
+                                       tier_answers=self._answers_for(text))
         current: list[dict] = [pair[1]]
         request = self._request(pair[0], current)
         if self.sandbox is not None and CONSENT_TOOL_SPECS:
@@ -401,7 +468,11 @@ class ConsentDialogue:
         lines = ["EARLIER CONSENT ROUNDS (condensed; the recent ones follow "
                  "verbatim):"]
         for rnd in collapsed:
-            asked = rnd[0]["content"].rpartition("OPERATOR:")[2]
+            # what the operator asked, not what we attached to the question: the level
+            # document travels in the same message and a 120-char fragment of it in a
+            # digest would read as the whole answer (change tier-answer-aggregate D4)
+            asked = rnd[0]["content"].partition("\nOPERATOR:\n")[2]
+            asked = asked.split(TIER_ANSWERS_MARKER, 1)[0]
             lines.append("  - operator: " + plain(asked, 120))
             answered = next((m.get("content") for m in reversed(rnd)
                              if m["role"] == "assistant" and m.get("content")), "")

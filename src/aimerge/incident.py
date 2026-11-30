@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 
 from aimerge import ui
+from aimerge.tiers import strict_slice
 
 FAILURE_CLASSES: list[tuple[str, list[str]]] = [
     ("plan-degraded", [
@@ -116,6 +117,25 @@ def extract_phase(text: str, klass: str) -> str | None:
     if klass == "fetch":
         return "fetch"
     return "resolver" if klass not in ("unknown",) else None
+
+
+def with_tier_answers(incident: dict, answers: dict | None,
+                      path: str | None) -> dict:
+    """A failure that happens after the levels were decided reads them the way a
+    degraded plan is read (change tier-answer-aggregate D4): the strict end as a few
+    lines, the path to the full document — never the whole document riding into the
+    prompt. No answers, and the incident is exactly what it was: a run that
+    classified nothing, or a resumed one whose file is gone, loses nothing.
+
+    Mutates and returns the incident it is given: this is the last thing decided
+    about an incident before the agent reads it."""
+    if not answers or not (answers.get("packages") or []):
+        return incident
+    incident["tier_answers_path"] = path
+    excerpt = strict_slice(answers, path=path)
+    if excerpt:
+        incident["tier_answers"] = excerpt
+    return incident
 
 
 def build_incident(
