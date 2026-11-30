@@ -133,6 +133,14 @@ def plan_digest(plan, estimate=genlop_estimate, stream=None, summarize=None,
         lines.append("  levels by source: " + ", ".join(
             f"{source} {sources[source]}"
             for source in sorted(sources, key=lambda name: (-sources[name], name))))
+    unresearched = sources.get("fallback", 0)
+    if unresearched:
+        # the consequence named, not just the distribution (spec: progress-logging,
+        # «Неразобранные видны в итоге»): these packages sit at the conservative
+        # level because nothing researched them — a ceiling, or no model at all
+        lines.append(ui.paint(stream, ui.color_sgr(ui.TIER_GRADIENT.get(1)),
+                              f"  {unresearched} pkg(s) were not researched and sit at "
+                              "the conservative level"))
     total = 0
     unknown = 0
     for entry in plan.entries:

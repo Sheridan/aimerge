@@ -24,15 +24,26 @@ def doctor_report(plan, estimate=genlop_estimate, stream=None) -> list[str]:
     but are signed with the tier name (spec: risk-tiers, run-reporting)."""
     stream = sys.stderr if stream is None else stream
     warned = [e for e in plan.entries if e.tier in WARNING_TIERS]
+    # a conservative level says that nothing was researched, not that the package is
+    # dangerous: on a plan that ran into the classification ceiling that is most of
+    # the queue, and naming every one of them would bury the few packages the level
+    # was actually about (spec: progress-logging, «Неразобранные видны в итоге»)
+    named = [e for e in warned if e.tier_source != "fallback"]
+    silent = len(warned) - len(named)
     warnings = [
         ui.paint(
             stream,
             ui.color_sgr(ui.TIER_GRADIENT.get(e.tier)),
             f"  {tier_name(e.tier)}: {e.cpv} — {TIER_WARNING.get(e.tier, 'critical subsystem')}",
         )
-        for e in warned
+        for e in named
     ]
-    if not warnings:
+    if silent:
+        warnings.append(ui.paint(
+            stream, ui.color_sgr(ui.TIER_GRADIENT.get(1)),
+            f"  + {silent} package(s) at a conservative level because they were not "
+            "researched — the level is fail-closed, not a finding about them"))
+    if not warned:
         return []
     total = 0
     for entry in plan.entries:
@@ -41,7 +52,7 @@ def doctor_report(plan, estimate=genlop_estimate, stream=None) -> list[str]:
             total += secs
     levels = ", ".join(tier_name(t) for t in sorted({e.tier for e in warned}))
     header = [
-        f"aimerge doctor: {len(warnings)} package(s) at {levels} in queue "
+        f"aimerge doctor: {len(warned)} package(s) at {levels} in queue "
         f"(total estimate ~{format_duration(total)}):"
     ]
     return header + warnings

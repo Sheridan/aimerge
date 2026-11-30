@@ -475,6 +475,21 @@ def test_a_plan_of_one_source_does_not_repeat_itself():
                                                  stream=io.StringIO())
 
 
+def test_the_result_names_the_unresearched_packages():
+    """The consequence, not only the distribution: a plan that ran into the ceiling
+    says how many packages sit at the conservative level (spec: progress-logging,
+    «Неразобранные видны в итоге»)."""
+    plan = plan_mod.Plan(entries=[plan_mod.PlanEntry("app-misc/a-1.0", 3, "llm"),
+                                  plan_mod.PlanEntry("app-misc/b-1.0", 1, "fallback"),
+                                  plan_mod.PlanEntry("app-misc/c-1.0", 1, "fallback")])
+    text = plan_digest(plan, estimate=None, stream=io.StringIO())
+    assert "2 pkg(s) were not researched and sit at the conservative level" in text
+    researched = plan_mod.Plan(entries=[plan_mod.PlanEntry("app-misc/a-1.0", 3, "llm"),
+                                        plan_mod.PlanEntry("app-misc/b-1.0", 5, "cache")])
+    assert "were not researched" not in plan_digest(researched, estimate=None,
+                                                    stream=io.StringIO())
+
+
 # ------------------------------- evidence seam --------------------------------
 
 

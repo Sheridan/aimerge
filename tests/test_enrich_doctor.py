@@ -61,6 +61,32 @@ def test_doctor_warns_on_critical_and_silent_on_rest_only():
     assert doctor_report(quiet, estimate=lambda cpv: 1) == []
 
 
+def test_doctor_counts_the_packages_nothing_researched():
+    """A conservative level is not a finding about a package: on a plan the ceiling
+    left unresearched the report says how many there are instead of naming hundreds
+    (spec: progress-logging, «Неразобранные видны в итоге»)."""
+    plan = Plan(entries=[PlanEntry("sys-apps/portage-3.0.82", 1, "llm")]
+                + [PlanEntry(f"app-misc/p{i}-1.0", 1, "fallback") for i in range(120)])
+    report = doctor_report(plan, estimate=lambda cpv: 60, stream=io.StringIO())
+    text = "\n".join(report)
+    assert "sys-apps/portage-3.0.82" in text
+    assert ("+ 120 package(s) at a conservative level because they were not researched"
+            in text)
+    # the count in the header stays the honest one: the queue really is a `boot` queue
+    assert sum(1 for line in report if line.lstrip().startswith("boot:")) == 1
+    assert "121 package(s) at boot in queue" in report[0]
+
+
+def test_doctor_is_not_silent_when_the_plan_was_never_researched():
+    """Silence means a safe plan; a plan nobody researched is not that (spec:
+    «Предупреждение не пропадает молча»)."""
+    plan = Plan(entries=[PlanEntry(f"app-misc/p{i}-1.0", 1, "fallback")
+                         for i in range(3)])
+    report = doctor_report(plan, estimate=lambda cpv: 1, stream=io.StringIO())
+    assert report and "+ 3 package(s) at a conservative level" in "\n".join(report)
+    assert "3 package(s) at boot in queue" in report[0]
+
+
 def test_is_mass_update():
     assert is_mass_update(["-uDN", "@world"]) is True
     assert is_mass_update(["sys-apps/foo"], plan=_plan()) is False
