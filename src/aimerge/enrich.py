@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+from collections import Counter
 
 from aimerge import injection, llm, prompts, ui
 from aimerge.tiers import tier_name, tier_vocabulary, unknown_tier_reference
@@ -125,6 +126,13 @@ def plan_digest(plan, estimate=genlop_estimate, stream=None, summarize=None,
         # keyed by the ordinal (spec: console-output, design D2 of name-risk-tiers)
         line = f"  {tier_name(tier)}: {dist[tier]} pkg(s) — {names}"
         lines.append(ui.paint(stream, ui.color_sgr(ui.TIER_GRADIENT.get(tier)), line))
+    sources = Counter(e.tier_source for e in plan.entries)
+    if len(sources) > 1:
+        # who said each level (spec: «Источник уровня риска различим»): a rule or a
+        # declaration must never read like an answer of the model
+        lines.append("  levels by source: " + ", ".join(
+            f"{source} {sources[source]}"
+            for source in sorted(sources, key=lambda name: (-sources[name], name))))
     total = 0
     unknown = 0
     for entry in plan.entries:

@@ -237,6 +237,7 @@ class PortageContext:
             )
         self._reverse: dict[str, tuple[str, ...]] | None = None
         self._use_settings = None
+        self._contents: dict[str, tuple[str, ...] | None] = {}
 
     # -- dependencies -------------------------------------------------------
     def _dbapi(self, which: str):
@@ -319,6 +320,30 @@ class PortageContext:
             "use": tuple(sorted(set(use.split()))),
             "iuse": tuple(sorted(set(iuse.split()))),
         }
+
+    # -- installed files -----------------------------------------------------
+    def installed_files(self, cpv: str) -> tuple[str, ...] | None:
+        """The file list of one installed cpv, from vdb `CONTENTS` (the leaf rule
+        reads it: change tier-classification-throughput D1).
+
+        None means "the rule must stay silent": that cpv is not installed (the plan
+        wants a newer version, so its files are not on the host yet), or portage
+        would not say. Measured cost is ~0.6 ms per package, and the caller reads
+        only the candidates the earlier signs left open."""
+        memo = self._contents
+        if cpv in memo:
+            return memo[cpv]
+        files: tuple[str, ...] | None = None
+        try:
+            raw = str(self._dbapi("vdb").aux_get(cpv, ["CONTENTS"])[0] or "")
+        except (KeyError, IndexError, OSError, AttributeError, TypeError):
+            raw = ""
+        if raw:
+            names = [line.split()[1] for line in raw.splitlines()
+                     if len(line.split()) >= 2 and line.split()[0] in ("obj", "dir", "sym")]
+            files = tuple(names) or None
+        memo[cpv] = files
+        return files
 
 
 _CONTEXT: PortageContext | None = None

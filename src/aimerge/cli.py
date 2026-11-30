@@ -22,12 +22,13 @@ from aimerge import gate as gate_mod, init_check
 from aimerge import overlay as overlay_mod
 from aimerge.incident import build_incident
 from aimerge.llm import LLMClient, LLMError, LimitExhausted
-from aimerge.plan import acquire_context, build_plan, build_plan_from_output
+from aimerge.plan import (TierBudget, acquire_context, build_plan,
+                          build_plan_from_output, source_counts)
 from aimerge import rollback as rollback_mod
 from aimerge.rollback import Protection
 from aimerge.runner import confirm, drop_flags, flag_present, run_emerge_capturing
-from aimerge.tiers import (TierService, level_phrase, snapshot_required, tier_name,
-                           tier_name_or_unknown)
+from aimerge.tiers import (TierService, level_phrase, read_declarations,
+                           snapshot_required, tier_name, tier_name_or_unknown)
 from aimerge import ui
 
 PRETEND_FLAGS = ("-p", "--pretend")
@@ -56,14 +57,30 @@ def _compat_gate() -> int | None:
     return None
 
 
-def _make_tier_service(cfg: Config, cache_path=None, verbose=False):
+def _make_tier_service(cfg: Config, cache_path=None, verbose=False, declarations=None):
     client = None
     if cfg.endpoint:
         try:
             client = LLMClient(cfg, verbose=verbose)
         except LLMError as exc:
             print(ui.warn(f"{exc}; tiers fall back to conservative"), file=sys.stderr)
-    return TierService(client, cache_path=cache_path)
+    return TierService(client, cache_path=cache_path, declarations=declarations)
+
+
+def _budget_question(plan_stream, input_fn=None):
+    """The channel of the boundary question (change tier-classification-throughput
+    D7). The question goes to the plan stream, like every other plan-phase line;
+    the answer is read from the console the way the consent dialog reads it.
+
+    EOF and ctrl-c mean "enough": at that moment nothing has been mutated and
+    refusing more research changes nothing on the system."""
+    def ask(text: str) -> str | None:
+        print(ui.info(text), file=plan_stream)
+        try:
+            return (input_fn or input)("")
+        except (EOFError, KeyboardInterrupt):
+            return None
+    return ask
 
 
 def _default_protect(run, plan) -> Protection:
@@ -971,16 +988,45 @@ def main(
     state.save_run(run, runs_dir)
     try:
         cfg = load_config(config_path)
-        tier_service = _make_tier_service(cfg, cache_path=tiers_cache, verbose=verbose)
+        # levels the operator declared in /etc/portage/aimerge/tiers win over
+        # everything the classifier can do, and every trouble reading that
+        # directory is said out loud (spec: risk-tiers, «Объявление уровня не
+        # читается молча»)
+        tiers_dir = os.environ.get("AIMERGE_TIERS_DIR") or cfg.tiers_dir
+        declarations = read_declarations(tiers_dir)
+        for line in declarations.warnings:
+            print(ui.warn(line), file=sys.stderr)
+        tier_service = _make_tier_service(cfg, cache_path=tiers_cache, verbose=verbose,
+                                          declarations=declarations)
         # one read-only portage read for the run: reverse dependencies and the
         # effective USE of each package give the classifier evidence beyond the
         # name, and the estimate needs the same snapshot (evidence change D1/D8)
         tier_context = acquire_context()
+        # what one plan may spend on the model, and who may be asked when it runs
+        # out: the boundary question belongs to an interactive run only, and
+        # `--pretend` stays question-free (spec: cli-compat)
+        tier_budget = TierBudget(cfg.tier_max_calls, cfg.tier_max_seconds)
+        plan_options = {"fallback": plan_fn, "context": tier_context,
+                        "budget": tier_budget,
+                        # the boundary question belongs to an interactive run only
+                        "ask": (_budget_question(plan_stream, input_fn) if interactive
+                                else None),
+                        "language": cfg.resolved_language(),
+                        "concurrency": cfg.tier_concurrency,
+                        "tiers_dir": tiers_dir}
         # reuse the pretend run we already captured; only unparseable output
         # (quiet formats) pays for the resolver again (avoid-double-resolve)
-        plan = build_plan_from_output(output, emerge_args, tier_service,
-                                      fallback=plan_fn, context=tier_context)
+        plan = build_plan_from_output(output, emerge_args, tier_service, **plan_options)
         run.plan = [asdict(e) for e in plan.entries]
+        run.classification = {
+            "declared_dir": tiers_dir,
+            "declared": sum(1 for entry in plan.entries if entry.tier_source == "declared"),
+            "max_calls": cfg.tier_max_calls,
+            "max_seconds": cfg.tier_max_seconds,
+            "concurrency": cfg.tier_concurrency,
+            "model_calls": tier_budget.calls,
+            "sources": dict(source_counts(plan.entries)),
+        }
         state.save_run(run, runs_dir)
         summarize = None
         if cfg.endpoint:  # LLM summary atop the deterministic core (spec: run-reporting)
@@ -1137,9 +1183,20 @@ def main(
                 print(ui.err(f"re-resolve after repair failed (emerge rc={rc2}); "
                              "merge not attempted"), file=sys.stderr)
                 return rc2
+            # a fresh ceiling for a fresh queue: the repair changed what is queued,
+            # and the operator already spent their patience in the first plan phase.
+            # No question here — this is a repair loop, not the moment one is asked.
+            replan_budget = TierBudget(cfg.tier_max_calls, cfg.tier_max_seconds)
             plan = build_plan_from_output(out2, emerge_args, tier_service,
-                                          fallback=plan_fn, context=tier_context)
+                                          fallback=plan_fn, context=tier_context,
+                                          budget=replan_budget, ask=None,
+                                          language=cfg.resolved_language(),
+                                          concurrency=cfg.tier_concurrency,
+                                          tiers_dir=tiers_dir)
             run.plan = [asdict(e) for e in plan.entries]
+            run.classification = {**(run.classification or {}),
+                                  "replan_model_calls": replan_budget.calls,
+                                  "sources": dict(source_counts(plan.entries))}
             verdict = triage.scan(out2, emerge_args)
             run.triage = verdict.to_dict()
             # emaint --fix world / deselect rewrote the world file: the next

@@ -27,6 +27,21 @@ DEFAULTS = {
     "git_urls": [],
     "news_dir": "/var/lib/eselect-news/news",
     "llm_colors": dict(ui.DEFAULT_LLM_COLORS),
+    # risk-tier classification (change tier-classification-throughput): where the
+    # operator declares levels, and what one plan may spend on the model. Zero on
+    # either ceiling axis cancels that axis.
+    "tiers_dir": "/etc/portage/aimerge/tiers",
+    "tier_max_calls": 90,
+    "tier_max_seconds": 600,
+    "tier_concurrency": 1,
+}
+
+# Integer config keys and their floors: a value that is not a number the code can
+# use is reported and dropped, never silently trusted (spec: config-prompts).
+_INT_KEYS = {
+    "tier_max_calls": 0,
+    "tier_max_seconds": 0,
+    "tier_concurrency": 1,
 }
 
 # Old file-level key names -> canonical keys (spec: config-prompts). Aliases are
@@ -67,6 +82,15 @@ class ConfigError(Exception):
     pass
 
 
+def _int_value(value):
+    """A JSON number as an int, or None: `true` and `"90"` are not usable values,
+    the first because it is not a number, the second because a string in a numeric
+    slot is a typo the operator should hear about."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
 @dataclass
 class Config:
     endpoint: str | None = None
@@ -81,6 +105,10 @@ class Config:
     git_urls: list = field(default_factory=list)
     news_dir: str = "/var/lib/eselect-news/news"
     llm_colors: dict = field(default_factory=lambda: dict(ui.DEFAULT_LLM_COLORS))
+    tiers_dir: str = "/etc/portage/aimerge/tiers"
+    tier_max_calls: int = 90
+    tier_max_seconds: int = 600
+    tier_concurrency: int = 1
     source: str | None = field(default=None, compare=False)
 
     @classmethod
@@ -122,6 +150,16 @@ class Config:
         kwargs = {k: data[k] for k in DEFAULTS if k in data}
         if "llm_colors" in kwargs:
             kwargs["llm_colors"] = ui.resolve_palette(kwargs["llm_colors"], warn=warn)
+        for key, floor in sorted(_INT_KEYS.items()):
+            if key not in kwargs:
+                continue
+            value = _int_value(kwargs[key])
+            if value is None or value < floor:
+                warn(f"aimerge: config: {key}={kwargs[key]!r} is not a number >= {floor}; "
+                     f"using {DEFAULTS[key]}")
+                kwargs[key] = DEFAULTS[key]
+            else:
+                kwargs[key] = value
         return cls(source=source, **kwargs)
 
     def resolved_language(self) -> str:

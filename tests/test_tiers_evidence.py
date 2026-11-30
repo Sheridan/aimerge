@@ -301,8 +301,13 @@ def test_record_keeps_the_whole_snapshot_and_the_raw_answer(tmp_path):
     data = json.loads(cache.read_text())
     assert data["version"] == CACHE_SCHEMA_VERSION
     record = next(iter(data["entries"].values()))
+    # `source` (change tier-classification-throughput D2): who answered — the model
+    # or the deterministic rule. Optional in the schema: a record written before it
+    # exists is still a valid record.
     assert sorted(record) == sorted(["tier", "reason", "answer", "flags_key", "use_state",
-                                     "deps_summary", "in_system", "cp", "evidence"])
+                                     "deps_summary", "in_system", "cp", "evidence",
+                                     "source"])
+    assert record["source"] == "llm"
     # every effective flag of the host is in the record, signed, not only the key's
     assert "+pam" in record["use_state"] and "-test" in record["use_state"]
     assert record["flags_key"] == ["+dbus", "+elf", "-test"]

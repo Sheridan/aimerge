@@ -13,6 +13,7 @@ import re
 import stat
 import sys
 import tempfile
+import threading
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,6 +85,22 @@ TIER_MEANING: dict[int, str] = {
 }
 
 UNKNOWN_TIER_NAME = "unknown tier"
+
+# How a level was obtained (spec: risk-tiers, «Источник уровня риска различим»).
+# One place spells them out; `run.plan`, the digest and the report only carry the
+# tokens. `declared` is the operator's directory (D8), `operator` a level named in
+# the classification question (D9) — both are a person's word, never a model's.
+SOURCE_HINT = "hint"
+SOURCE_DECLARED = "declared"
+SOURCE_CACHE = "cache"
+SOURCE_HEURISTIC = "heuristic"
+SOURCE_LLM = "llm"
+SOURCE_OPERATOR = "operator"
+SOURCE_FALLBACK = "fallback"
+TIER_SOURCES: tuple[str, ...] = (
+    SOURCE_DECLARED, SOURCE_HINT, SOURCE_CACHE, SOURCE_HEURISTIC,
+    SOURCE_LLM, SOURCE_OPERATOR, SOURCE_FALLBACK,
+)
 
 # Doctor line tail per level: the name says how bad, this says what exactly.
 TIER_WARNING: dict[int, str] = {
@@ -253,7 +270,7 @@ CLASSIFY_SYSTEM = (
 class Classification:
     cp: str
     tier: int
-    source: str  # hint | cache | llm | fallback
+    source: str  # a token of TIER_SOURCES: declared|hint|cache|heuristic|llm|operator|fallback
     reason: str = ""
     # "collected" — the host snapshot backed this answer; "unavailable" — portage
     # gave nothing and the level came from the bare name (spec: risk-tiers, D9);
@@ -269,24 +286,310 @@ def package_of(atom_or_cpv: str) -> str:
     return "/".join(parts[:2]) if len(parts) >= 2 else a
 
 
+def cpv_parts(cpv: str) -> tuple[str, str | None]:
+    """`sys-libs/zlib-1.3.1:0/1::gentoo` -> (`sys-libs/zlib`, `1.3.1`). The split
+    rule is `portage_compat._atom_cp`'s, so a declaration and the reverse-dependency
+    index read a name the same way; a bare `категория/имя` has no version."""
+    token = str(cpv).strip().strip("[]").split("::")[0].split(":")[0]
+    token = re.sub(r"^[<>=~]*", "", token)
+    if "/" not in token:
+        return token, None
+    head, _, tail = token.partition("/")
+    stem = re.split(r"[-](\d|[A-Za-z]*\d)", tail)[0]
+    version = tail[len(stem):].lstrip("-")
+    return f"{head}/{stem}", (version or None)
+
+
+# --------------- levels declared by the operator (change throughput D8) --------
+#
+# `/etc/portage/package.mask` is the model: a directory whose name says the
+# verdict, files inside with any names, one package per line. The operator edits
+# it, commits it and reverts it without aimerge, and aimerge only ever reads it —
+# writing there would be a mutation of the host's config, which the plan phase
+# never performs.
+
+DECLARED_DIR = "/etc/portage/aimerge/tiers"
+
+# Anything beyond these two forms is refused with a warning rather than guessed
+# at: slots, use-dependencies, blocks, conditionals and sets are portage's own
+# language, and a tier store that silently misreads one of them assigns a level
+# to the wrong package.
+_DECLARATION_MAX_TOKENS = 1
+_DECLARATION_FORBIDDEN = "[:!<>~?@"
+
+
+def tier_for_dir_name(name: str) -> int | None:
+    """A declaration directory is named by the canonical level name or by its
+    ordinal — the number is the machine contract of the same vocabulary."""
+    text = str(name).strip().lower()
+    for tier, canonical in TIER_NAMES.items():
+        if text in (canonical, str(tier)):
+            return tier
+    return None
+
+
+@dataclass(frozen=True)
+class Declaration:
+    """One line of the declaration directory (D8): the package it names, the level
+    of the directory it lives in, and where it came from."""
+
+    cp: str
+    version: str | None
+    tier: int
+    origin: str
+
+    def matches(self, cpv: str) -> bool:
+        cp, version = cpv_parts(cpv)
+        if cp != self.cp:
+            return False
+        return self.version is None or version == self.version
+
+    def text(self) -> str:
+        """The line as the operator would write it (used in the print-it-yourself
+        hint after an in-run level, D9)."""
+        return f"{self.cp}-{self.version}" if self.version else self.cp
+
+
+def parse_declaration(token: str) -> tuple[str, str | None] | None:
+    """`app-misc/yazi` or `=dev-libs/glib-2.84.0` -> (`cat/pkg`, version|None).
+    None for every other shape — the caller says which file and line said so."""
+    raw = str(token).strip()
+    if not raw or raw[0] == "#":
+        return None
+    if any(bad in raw for bad in _DECLARATION_FORBIDDEN):
+        return None
+    body = raw.removeprefix("=")
+    if "/" not in body:
+        return None
+    cp, version = cpv_parts(body)
+    if "/" not in cp or not cp.split("/")[-1]:
+        return None
+    if raw.startswith("=") and version is None:
+        return None  # `=cat/pkg` names no version, so it is not a pin
+    return cp, version
+
+
+@dataclass(frozen=True)
+class Declarations:
+    """What the operator declared, plus the trouble found reading it (D8). An
+    absent directory is not trouble: it is the normal state of a host."""
+
+    entries: tuple[Declaration, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.entries)
+
+    def level_for(self, cpv: str) -> Declaration | None:
+        """The level of one package: when two levels claim it, the strictest one —
+        the conflict itself is already in `warnings` from the read."""
+        found = [entry for entry in self.entries if entry.matches(cpv)]
+        if not found:
+            return None
+        return min(found, key=lambda entry: (entry.tier, entry.origin))
+
+    def cps(self) -> frozenset[str]:
+        """Packages declared for every version — the scan-skip set (a declared
+        package is never measured, so it must not join the snapshot)."""
+        return frozenset(entry.cp for entry in self.entries if entry.version is None)
+
+    def path_for(self, tier: int) -> str:
+        """Where a level is declared (the hint printed after an in-run answer)."""
+        return f"{DECLARED_DIR}/{tier_name(tier)}/"
+
+
+def read_declarations(tiers_dir: str | None = DECLARED_DIR) -> Declarations:
+    """Read `/etc/portage/aimerge/tiers/<tier>/*` (D8) — never write it.
+
+    Every skip is a warning with a path (spec: «Объявление уровня не читается
+    молча»): a typo in a directory name must not look like "the operator declared
+    nothing". A directory that cannot be read costs its declarations and nothing
+    else, and the run continues."""
+    if not tiers_dir:
+        return Declarations()
+    root = Path(tiers_dir)
+    warnings: list[str] = []
+    if not root.exists():
+        return Declarations()
+    if not root.is_dir():
+        return Declarations(warnings=(
+            f"{root} is not a directory; risk-tier declarations ignored",))
+    try:
+        children = sorted(root.iterdir(), key=lambda entry: entry.name)
+    except OSError as exc:
+        return Declarations(warnings=(
+            f"cannot read {root}: {exc}; no risk-tier declarations applied",))
+    entries: list[Declaration] = []
+    for level_dir in children:
+        if not level_dir.is_dir():
+            warnings.append(f"{level_dir} is ignored: declare a level in a directory "
+                            f"named after it, {root}/<level>/<file>")
+            continue
+        tier = tier_for_dir_name(level_dir.name)
+        if tier is None:
+            warnings.append(f"{level_dir} is not a risk tier (known: "
+                            f"{', '.join(tier_name(t) for t in sorted(TIER_NAMES))}); "
+                            "nothing in it is declared")
+            continue
+        entries.extend(_read_declaration_dir(level_dir, tier, warnings))
+    warnings.extend(_declaration_conflicts(entries))
+    return Declarations(entries=tuple(entries), warnings=tuple(warnings))
+
+
+def _read_declaration_dir(level_dir: Path, tier: int, warnings: list[str]) -> list[Declaration]:
+    """Every file of one level directory, in name order (D8: the file name is the
+    operator's, so nothing is privileged over anything else)."""
+    try:
+        files = sorted(entry for entry in level_dir.iterdir() if not entry.is_dir())
+        nested = [entry.name for entry in level_dir.iterdir()
+                  if entry.is_dir() and not entry.is_symlink()]
+    except OSError as exc:
+        warnings.append(f"cannot read {level_dir}: {exc}; this level declares nothing")
+        return []
+    for name in nested:
+        warnings.append(f"{level_dir}/{name} is ignored: only files hold declarations")
+    found: list[Declaration] = []
+    for path in files:
+        try:
+            text = path.read_text()
+        except (OSError, UnicodeDecodeError) as exc:
+            warnings.append(f"cannot read {path}: {exc}; its declarations are skipped")
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            tokens = stripped.split()
+            origin = f"{path}:{number}"
+            if len(tokens) > _DECLARATION_MAX_TOKENS:
+                warnings.append(f"{origin} is not one package atom; the line is skipped")
+                continue
+            parsed = parse_declaration(tokens[0])
+            if parsed is None:
+                warnings.append(f"{origin} is not a supported form "
+                                f"(use 'категория/имя' or '=категория/имя-версия'); "
+                                "the line is skipped")
+                continue
+            cp, version = parsed
+            found.append(Declaration(cp=cp, version=version, tier=tier, origin=origin))
+    return found
+
+
+def _declaration_conflicts(entries: list[Declaration]) -> list[str]:
+    """One package claimed by two levels (D8): the strictest wins, and the operator
+    hears about it — picking a side silently would invent a verdict."""
+    by_package: dict[tuple[str, str | None], list[Declaration]] = {}
+    for entry in entries:
+        by_package.setdefault((entry.cp, entry.version), []).append(entry)
+    conflicts = []
+    for (cp, _version), claims in sorted(by_package.items()):
+        tiers = {claim.tier for claim in claims}
+        if len(tiers) < 2:
+            continue
+        strictest = min(claims, key=lambda claim: claim.tier)
+        conflicts.append(
+            f"{cp} is declared "
+            + " and ".join(f"{tier_name(claim.tier)} ({claim.origin})"
+                           for claim in sorted(claims, key=lambda claim: claim.tier))
+            + f"; the strictest level `{tier_name(strictest.tier)}` is used")
+    return conflicts
+
+
+# ------------------ the deterministic leaf rule (change throughput D1) ---------
+#
+# A package with no installed dependents, outside @system and without a single
+# service file is `rest` — and nothing else, ever. Measured on the live plan
+# (LIVE_CHECKS): the bare "leaf outside @system" rule covered 45 % of the plan and
+# was wrong three times (`sys-boot/grub`, two firmware packages); requiring an
+# empty service trail covers 40 % with no false answer among the known levels.
+# Prefixes are matched on a normalized path, so `/usr/lib64/...`, `/lib64/...` and
+# `/lib/...` say the same thing.
+
+_SERVICE_PATH_PREFIXES: tuple[str, ...] = (
+    "/etc/init.d/", "/etc/conf.d/", "/etc/pam.d/", "/etc/security/",
+    "/etc/xorg.conf.d/", "/etc/modprobe.d/", "/etc/modules-load.d/",
+    "/etc/sysctl.d/", "/etc/udev/", "/etc/default/", "/etc/grub.d/",
+    "/etc/cron.",
+    "/lib/systemd/system/", "/lib/systemd/user/", "/lib/systemd/system-generators/",
+    "/lib/sysusers.d/", "/lib/tmpfiles.d/", "/lib/binfmt.d/",
+    "/lib/firmware/", "/lib/modules/", "/lib/udev/", "/lib/modules-load.d/",
+    "/lib/sysctl.d/", "/lib/pam.d/", "/lib/environment.d/",
+    "/lib/xorg/modules/", "/lib/dri/", "/lib/vdpau/", "/lib/grub/",
+)
+
+
+def normalize_installed_path(path: str) -> str:
+    """`/usr/lib64/systemd/system/x.service` -> `/lib/systemd/system/x.service`."""
+    text = str(path)
+    if text.startswith("/usr/"):
+        text = "/" + text[len("/usr/"):]
+    return re.sub(r"^/lib(64|32|x86_64-pc-linux-gnu)/", "/lib/", text)
+
+
+def has_service_trace(paths) -> bool:
+    """Any installed file that starts, configures or boots something (D1)."""
+    for path in (paths or ()):
+        normalized = normalize_installed_path(path)
+        if normalized.startswith(_SERVICE_PATH_PREFIXES):
+            return True
+    return False
+
+
+@dataclass(frozen=True)
+class LeafRule:
+    """The leaf rule spoke: `rest`, and why it was allowed to say it."""
+
+    tier: int
+    reason: str
+
+
+LEAF_RULE = LeafRule(5, "no installed dependents, not @system, no service files")
+
+
+def leaf_rest(dependents, in_system: bool, installed_files) -> LeafRule | None:
+    """The leaf rule (D1), and just as often its silence.
+
+    Anything unreadable is silence, not an answer: no dependents because portage
+    did not answer is not "no dependents", and a package whose installed files
+    cannot be read (or whose planned version is not installed yet) keeps its
+    model call. The rule only ever relaxes, never tightens."""
+    if dependents or in_system or installed_files is None:
+        return None
+    if has_service_trace(installed_files):
+        return None
+    return LEAF_RULE
+
+
 class TierService:
     """Hint -> cache -> LLM -> conservative fallback (spec: risk-tiers).
 
     A record is keyed by the package, the signed state of its own flags and the
     @system bit (D4/D5), and it stores everything that produced the answer, so a
-    later change can re-read the evidence instead of re-asking the model (D6)."""
+    later change can re-read the evidence instead of re-asking the model (D6).
+
+    Levels the operator declared (D8) sit above all of it: they are a person's
+    statement about their own host, so they need no snapshot, no model call and no
+    flag key, and they never enter the cache — the cache holds what was measured,
+    the directory holds what was decided."""
 
     def __init__(
         self,
         client=None,
         cache_path: str | Path | None = CACHE_PATH,
         hints: dict[str, int] | None = None,
+        declarations: Declarations | None = None,
     ):
         self.client = client
         self.hints = DEFAULT_HINTS if hints is None else hints
+        self.declarations = declarations if declarations is not None else Declarations()
         self.cache_path = Path(cache_path) if cache_path else None
         self._entries: dict | None = None
         self._prior: dict = {}
+        # a classification run may have several packages in flight (D5): the cache is
+        # read-modify-write, so the whole of `_store` holds this lock — one writer at
+        # a time, and the file stays a complete JSON document (spec: «Параллельная
+        # классификация не портит кэш»)
+        self._write_lock = threading.Lock()
 
     # ------------------------------- cache I/O --------------------------------
 
@@ -377,18 +680,28 @@ class TierService:
         record = self._load().get(self.key_for(package_of(atom_or_cpv), evidence))
         return record if _valid_record(record) else None
 
+    def declared(self, atom_or_cpv: str) -> Declaration | None:
+        """The operator's own level for this package (D8), if the directory says
+        one. Checked before everything else, including the built-in hints."""
+        return self.declarations.level_for(atom_or_cpv)
+
     def needs_model(self, atom_or_cpv: str, evidence: PackageEvidence | None = None) -> bool:
         """Would classifying this package cost an LLM call? Cheap by design: the
         caller has already collected the evidence the key needs (D8 — the estimate
         is built from this, before the first request)."""
+        if self.declared(atom_or_cpv) is not None:
+            return False
         if package_of(atom_or_cpv) in self.hints:
             return False
         return self.lookup(atom_or_cpv, evidence) is None
 
     def known_levels(self) -> dict[str, int]:
-        """Every level already known on this host: hints plus cache records. Feeds
-        the "known levels among dependents" line of the aggregate (D3)."""
-        levels = dict(self.hints)
+        """Every level already known on this host: declarations, hints plus cache
+        records. Feeds the "known levels among dependents" line of the aggregate
+        (D3) — an operator's declaration is as known as a model's answer."""
+        levels = {entry.cp: entry.tier for entry in self.declarations.entries
+                  if entry.version is None}
+        levels.update(self.hints)
         for record in self._load().values():
             cp = record.get("cp")
             if isinstance(cp, str) and cp not in levels:
@@ -417,19 +730,34 @@ class TierService:
         in_system_set: bool = False,
         evidence: PackageEvidence | None = None,
         summary: dict | None = None,
+        leaf: LeafRule | None = None,
     ) -> Classification:
         cp = package_of(atom_or_cpv)
+        declaration = self.declared(atom_or_cpv)
+        if declaration is not None:
+            # the operator's word about this host: no snapshot, no key, no model
+            return Classification(cp, declaration.tier, SOURCE_DECLARED,
+                                  f"declared by the operator in {declaration.origin}")
         if cp in self.hints:
             # a hint needs no snapshot and no model (spec: risk-tiers)
-            return Classification(cp, self.hints[cp], "hint", "deterministic nomenclature")
+            return Classification(cp, self.hints[cp], SOURCE_HINT,
+                                  "deterministic nomenclature")
         if evidence is None:
             evidence = unavailable_evidence(atom_or_cpv, in_system=in_system_set)
         record = self.lookup(atom_or_cpv, evidence)
         if record is not None:
-            return Classification(cp, record["tier"], "cache", record.get("reason", ""),
+            return Classification(cp, record["tier"], SOURCE_CACHE, record.get("reason", ""),
                                   evidence=evidence.source)
         if self.client is None:
             return self._fallback(cp, "no LLM client", evidence)
+        if leaf is not None:
+            # the deterministic rule spoke (D1): cached like any other answer and
+            # marked with where it came from, so a later run can tell a rule from
+            # a model
+            self._store(cp, leaf.tier, leaf.reason, evidence=evidence, summary=summary,
+                        source=SOURCE_HEURISTIC)
+            return Classification(cp, leaf.tier, SOURCE_HEURISTIC, leaf.reason,
+                                  evidence=evidence.source)
         if evidence.available and summary is None:
             summary = deps_summary(evidence)
         prior = self.prior_level(cp, evidence)
@@ -448,7 +776,7 @@ class TierService:
         tier, reason = parsed
         self._store(cp, tier, reason, evidence=evidence, summary=summary,
                     answer=_answer_json(resp.content))
-        return Classification(cp, tier, "llm", reason, evidence=evidence.source)
+        return Classification(cp, tier, SOURCE_LLM, reason, evidence=evidence.source)
 
     def _store(
         self,
@@ -459,12 +787,23 @@ class TierService:
         evidence: PackageEvidence | None = None,
         summary: dict | None = None,
         answer: dict | None = None,
+        source: str = SOURCE_LLM,
     ) -> None:
+        with self._write_lock:
+            self._write_record(cp, tier, reason, evidence=evidence, summary=summary,
+                               answer=answer, source=source)
+
+    def _write_record(self, cp, tier, reason, *, evidence=None, summary=None,
+                      answer=None, source=SOURCE_LLM) -> None:
         entries = self._load()
         collected = evidence is not None and evidence.available
         entries[self.key_for(cp, evidence)] = {
             "tier": tier,
             "reason": reason,
+            # who answered: a model or the deterministic rule (spec: «Источник
+            # уровня риска различим»). A hit is still served as `cache`; this is
+            # the provenance of what the cache holds.
+            "source": source,
             "answer": answer or {},
             "flags_key": list(flag_state(evidence.iuse, evidence.use_state)) if collected else [],
             # the whole snapshot, not only the key's subset (spec: «Полный снимок сохраняется»)
@@ -476,9 +815,15 @@ class TierService:
         }
         self._write(self._payload())
 
+    def conservative(self, atom_or_cpv: str, reason: str,
+                     evidence: PackageEvidence | None = None) -> Classification:
+        """The conservative level from outside the service (the plan loop needs it
+        when the budget ran out — spec: «Обращения к модели ограничены потолком»)."""
+        return self._fallback(package_of(atom_or_cpv), reason, evidence)
+
     @staticmethod
     def _fallback(cp: str, reason: str, evidence: PackageEvidence | None = None) -> Classification:
-        return Classification(cp, 1, "fallback", f"conservative default: {reason}",
+        return Classification(cp, 1, SOURCE_FALLBACK, f"conservative default: {reason}",
                               evidence=evidence.source if evidence is not None else "none")
 
 
@@ -532,12 +877,19 @@ def _mirror_ownership(path: Path, tmp: str) -> None:
 
 
 def _parse_tier_json(text: str) -> tuple[int, str] | None:
+    """One package, one answer (spec: «Уровень пакета определяет ответ про этот
+    пакет»). A reply that carries a nested object or list is answering for more
+    than the package it was asked about: measured on a batch of eight, such an
+    answer softened `virtual/os-headers` from `boot` to `rest`, so the whole reply
+    is refused rather than partly believed."""
     m = re.search(r"\{.*\}", text, re.DOTALL)
     if not m:
         return None
     try:
         data = json.loads(m.group(0))
     except json.JSONDecodeError:
+        return None
+    if any(isinstance(value, (dict, list)) for value in data.values()):
         return None
     tier = data.get("tier")
     if isinstance(tier, bool) or not isinstance(tier, int) or not 1 <= tier <= 5:

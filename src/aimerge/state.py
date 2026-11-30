@@ -51,6 +51,10 @@ class RunState:
     rollback: str | None = None  # rollback channel outcome (wire-rollback-channel)
     repair: list = field(default_factory=list)  # applied repair cycles (wire-agent-apply-loop)
     triage: dict | None = None  # plan-phase verdict (spec: plan-triage)
+    # how the levels of this run were obtained and what the loop was allowed to
+    # spend (change tier-classification-throughput): the settings of the
+    # classification, not of the merge
+    classification: dict | None = None
     consent_repairs: list = field(default_factory=list)  # pre-merge consent fixes
     # (spec: consent-dialogue; deliberately not in `repair` — REPAIR_LIMIT
     #  counts the autonomous post-merge loop only)
