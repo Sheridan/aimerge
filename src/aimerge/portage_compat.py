@@ -8,6 +8,7 @@ read of depgraph, sets, vdb or portageq goes through this module, so a portage
 from __future__ import annotations
 
 import importlib
+import re
 import subprocess
 
 
@@ -166,3 +167,184 @@ def emerge_info(emerge_binary: str = "emerge") -> str:
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise PortageUnavailable(f"emerge --info: {exc}") from exc
     return proc.stdout
+
+
+# ---------------- tier evidence seams (tier-classification-evidence D1/D2) -----
+#
+# Everything the risk-tier classifier learns about the host is read here, through
+# portage's own Python API, once per run: which installed packages depend on a
+# given package, what a package itself depends on, and the effective USE state of
+# a package. `tiers.py` never imports portage — it receives these values (D1).
+
+
+_DEP_NOISE = frozenset({"||", "(", ")"})
+
+
+def _atom_cp(token: str) -> str | None:
+    """`>=dev-libs/glib-2.74:2=`, `app-crypt/gcr[gtk]`, `media-libs/x-1::repo`
+    -> `dev-libs/glib`, `app-crypt/gcr`, `media-libs/x`. The category/package rule
+    mirrors `tiers.package_of` (the machine contract for tier cache keys); a test
+    pins the two against each other so they cannot drift."""
+    token = token.strip()
+    if not token or token in _DEP_NOISE or token.endswith("?"):
+        return None  # `|| (`, parens, and `foo?` conditionals name nothing
+    if token.startswith("!"):
+        return None  # a block is "must not be installed", not a dependency
+    atom = re.sub(r"^[<>=~]+", "", token)
+    atom = atom.split("[")[0].split(":")[0]
+    if "/" not in atom or atom.startswith("@"):
+        return None  # set references (`@world`) and bare words name no package
+    head, _, tail = atom.partition("/")
+    version = re.split(r"[-](\d|[A-Za-z]*\d)", tail)
+    pkg = version[0]
+    return f"{head}/{pkg}" if pkg else None
+
+
+def dep_atoms(depstring: str | None) -> set[str]:
+    """Category/package names a portage dependency string pulls in, flattened over
+    `|| ( a b )` groups and use-conditionals. Read-only string parsing: no dbapi
+    call, so it is unit-testable on synthetic dep strings."""
+    cps = set()
+    for token in str(depstring or "").split():
+        cp = _atom_cp(token)
+        if cp:
+            cps.add(cp)
+    return cps
+
+
+class PortageContext:
+    """One read-only read of portage, reused by every classification in a run.
+
+    The reverse-dependency index scans the installed tree once (measured: 0.29 s
+    for 2130 packages) and the settings clone used to compute effective USE is
+    built once too (measured: 1.6-2.6 ms per `setcpv`). Tests inject their own
+    `vdb`/`porttree`/`settings` and never need a live host (design D9).
+    """
+
+    def __init__(self, emerge_config=None, *, vdb=None, porttree=None, settings=None):
+        self.settings = settings
+        self.emerge_config = emerge_config
+        self._vdb = vdb
+        self._porttree = porttree
+        if emerge_config is not None:
+            cfg_settings, trees, _mtimedb = emerge_config
+            self.settings = cfg_settings if settings is None else settings
+            root = str(cfg_settings.get("ROOT", "/") or "/")
+            root_trees = trees.get(root) or next(iter(trees.values()), {})
+            self._vdb = root_trees.get("vartree").dbapi if vdb is None else vdb
+            self._porttree = (
+                root_trees.get("porttree").dbapi if porttree is None else porttree
+            )
+        self._reverse: dict[str, tuple[str, ...]] | None = None
+        self._use_settings = None
+
+    # -- dependencies -------------------------------------------------------
+    def _dbapi(self, which: str):
+        api = self._vdb if which == "vdb" else self._porttree
+        if api is None:
+            raise PortageUnavailable(f"portage {which} database is not available")
+        return api
+
+    def reverse_deps_index(self) -> dict[str, tuple[str, ...]]:
+        """cp -> installed cpvs whose RDEPEND/DEPEND names it (design D2: the
+        installed tree only, because the tier question is "what breaks on THIS
+        host", not "what could depend on it")."""
+        if self._reverse is None:
+            dbapi = self._dbapi("vdb")
+            index: dict[str, set[str]] = {}
+            for cpv in sorted(str(c) for c in dbapi.cpv_all()):
+                try:
+                    fields = dbapi.aux_get(cpv, ["RDEPEND", "DEPEND"])
+                except (KeyError, OSError, AttributeError, TypeError):
+                    continue  # a package whose metadata cannot be read is not a dependent
+                for cp in dep_atoms(" ".join(str(field or "") for field in fields)):
+                    index.setdefault(cp, set()).add(cpv)
+            self._reverse = {cp: tuple(sorted(deps)) for cp, deps in index.items()}
+        return self._reverse
+
+    def reverse_deps(self, cp: str) -> tuple[str, ...]:
+        """Installed packages that depend on `категория/имя`."""
+        return self.reverse_deps_index().get(cp, ())
+
+    def depends_on(self, cpv: str) -> tuple[str, ...]:
+        """Category/package names this package itself depends on (porttree
+        metadata: RDEPEND + DEPEND of that exact cpv)."""
+        portdb = self._dbapi("porttree")
+        try:
+            fields = portdb.aux_get(cpv, ["RDEPEND", "DEPEND"])
+        except (KeyError, OSError, AttributeError, TypeError) as exc:
+            raise PortageUnavailable(f"portage metadata for {cpv}: {exc}") from exc
+        return tuple(sorted(dep_atoms(" ".join(str(field or "") for field in fields))))
+
+    def set_members(self, name: str) -> tuple[str, ...]:
+        """Atoms of a configured set (`system`, `world`) — the intersections the
+        tier aggregate names by hand (D3). Read-only, like everything here."""
+        if self.emerge_config is None:
+            raise PortageUnavailable(f"no emerge config to resolve set {name}")
+        try:
+            return tuple(set_atoms(self.emerge_config, name))
+        except (KeyError, OSError, AttributeError, TypeError) as exc:
+            raise PortageUnavailable(f"cannot resolve set {name}: {exc}") from exc
+
+    # -- USE state ----------------------------------------------------------
+    def _use_config(self):
+        """A single clone of the host settings: `setcpv` is called on it per
+        package, the way portage's own porttree reuses one doebuild settings."""
+        if self.settings is None:
+            raise PortageUnavailable("portage settings are not available")
+        if self._use_settings is None:
+            try:
+                self._use_settings = load_portage().config(clone=self.settings)
+            except Exception as exc:  # pragma: no cover - depends on host
+                raise PortageUnavailable(f"cannot clone portage settings: {exc}") from exc
+        return self._use_settings
+
+    def package_use_state(self, cpv: str) -> dict:
+        """Effective USE of one package: the whole host-side set (measured: 456
+        flags) and the IUSE set the package itself declares. Signing a flag as
+        on/off and picking the package's own subset is `tiers.flag_state`'s job —
+        this seam only reads (design D1/D4)."""
+        portdb = self._dbapi("porttree")
+        config = self._use_config()
+        try:
+            iuse = str(portdb.aux_get(cpv, ["IUSE"])[0] or "")
+            config.setcpv(cpv, mydb=portdb)
+            use = str(config["USE"] or "")
+        except PortageUnavailable:
+            raise
+        except Exception as exc:  # portage raises all sorts for a missing cpv
+            raise PortageUnavailable(f"cannot read USE state of {cpv}: {exc}") from exc
+        return {
+            "cpv": cpv,
+            "use": tuple(sorted(set(use.split()))),
+            "iuse": tuple(sorted(set(iuse.split()))),
+        }
+
+
+_CONTEXT: PortageContext | None = None
+
+
+def portage_context(*, refresh: bool = False) -> PortageContext:
+    """Host context for the run: `load_emerge_config` without resolving
+    (measured: 0.09-0.15 s), built once and reused. Failure is PortageUnavailable,
+    never a half-built context."""
+    global _CONTEXT
+    if _CONTEXT is None or refresh:
+        try:
+            cfg = load_emerge_config(action="build", args=[], opts={"--quiet": True})
+        except (Exception, SystemExit) as exc:  # a broken profile exits, not raises
+            raise PortageUnavailable(f"cannot load portage config: {exc}") from exc
+        _CONTEXT = PortageContext(cfg)
+    return _CONTEXT
+
+
+def package_use_state(cpv: str, context: PortageContext | None = None) -> dict:
+    return (context or portage_context()).package_use_state(cpv)
+
+
+def reverse_deps(cp: str, context: PortageContext | None = None) -> tuple[str, ...]:
+    return (context or portage_context()).reverse_deps(cp)
+
+
+def depends_on(cpv: str, context: PortageContext | None = None) -> tuple[str, ...]:
+    return (context or portage_context()).depends_on(cpv)

@@ -4,8 +4,10 @@ import pytest
 
 from aimerge.llm import LLMError, Response
 from aimerge.tiers import (
+    CACHE_SCHEMA_VERSION,
     TIER_NAMES,
     UNKNOWN_TIER_NAME,
+    Classification,
     TierService,
     distribution,
     level_of,
@@ -20,7 +22,6 @@ from aimerge.tiers import (
     tier_name_or_unknown,
     tier_vocabulary,
 )
-from aimerge.tiers import Classification
 
 
 class FakeClient:
@@ -61,15 +62,21 @@ def test_hint_beats_llm(tmp_path):
 
 
 def test_llm_classification_cached(tmp_path):
+    """v2 record (D6): the file is `{version, entries}` keyed by package + flag
+    state + @system bit, and a second service reads it back without a model call."""
     cache = tmp_path / "tiers.json"
     svc = TierService(FakeClient('{"tier": 5, "reason": "editor"}'), cache_path=cache)
     c = svc.classify("app-editors/vim-9.1")
     assert (c.tier, c.source) == (5, "llm")
-    assert json.loads(cache.read_text())["app-editors/vim"]["tier"] == 5
+    data = json.loads(cache.read_text())
+    assert data["version"] == CACHE_SCHEMA_VERSION
+    key = TierService.key_for("app-editors/vim", None)
+    assert data["entries"][key]["tier"] == 5
+    assert data["entries"][key]["cp"] == "app-editors/vim"
 
     fake2 = FakeClient('{"tier": 5}')
     svc2 = TierService(fake2, cache_path=cache)
-    c2 = svc2.classify("app-editors/vim")
+    c2 = svc2.classify("app-editors/vim")  # another version, same flag state
     assert (c2.tier, c2.source) == (5, "cache")
     assert fake2.calls == 0
 

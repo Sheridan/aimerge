@@ -22,7 +22,7 @@ from aimerge import gate as gate_mod, init_check
 from aimerge import overlay as overlay_mod
 from aimerge.incident import build_incident
 from aimerge.llm import LLMClient, LLMError, LimitExhausted
-from aimerge.plan import build_plan, build_plan_from_output
+from aimerge.plan import acquire_context, build_plan, build_plan_from_output
 from aimerge import rollback as rollback_mod
 from aimerge.rollback import Protection
 from aimerge.runner import confirm, drop_flags, flag_present, run_emerge_capturing
@@ -972,9 +972,14 @@ def main(
     try:
         cfg = load_config(config_path)
         tier_service = _make_tier_service(cfg, cache_path=tiers_cache, verbose=verbose)
+        # one read-only portage read for the run: reverse dependencies and the
+        # effective USE of each package give the classifier evidence beyond the
+        # name, and the estimate needs the same snapshot (evidence change D1/D8)
+        tier_context = acquire_context()
         # reuse the pretend run we already captured; only unparseable output
         # (quiet formats) pays for the resolver again (avoid-double-resolve)
-        plan = build_plan_from_output(output, emerge_args, tier_service, fallback=plan_fn)
+        plan = build_plan_from_output(output, emerge_args, tier_service,
+                                      fallback=plan_fn, context=tier_context)
         run.plan = [asdict(e) for e in plan.entries]
         state.save_run(run, runs_dir)
         summarize = None
@@ -1133,7 +1138,7 @@ def main(
                              "merge not attempted"), file=sys.stderr)
                 return rc2
             plan = build_plan_from_output(out2, emerge_args, tier_service,
-                                          fallback=plan_fn)
+                                          fallback=plan_fn, context=tier_context)
             run.plan = [asdict(e) for e in plan.entries]
             verdict = triage.scan(out2, emerge_args)
             run.triage = verdict.to_dict()

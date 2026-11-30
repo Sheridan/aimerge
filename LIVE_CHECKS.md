@@ -610,3 +610,67 @@ aimerge: running: btrfs subvolume delete /.snapshots/aimerge/8842795cf259
 Половину AUTO (`rest`-очередь проходит) живьём не проверять: это настоящий merge.
 Она закрыта юнит-проверками `test_mutation_gate_rest_tier_audits_and_allows` и
 `test_autonomy_needs_every_level_to_be_rest`.
+
+## Проверка `tier-classification-evidence` (доказательства, ключ кэша, смета)
+
+Хост: read-only прогон `-p` (мутаций нет), конфиг с живым эндпоинтом. Экза —
+`.venv/bin/aimerge` (установленный `/usr/bin/aimerge` — сборка до изменения).
+Перед прогоном кэш сохранён: `sudo cp -a /var/lib/aimerge/tiers.json
+/root/tiers.json.v1.20261130.bak`.
+
+```bash
+# смета и прогресс на полном плане
+sudo AIMERGE_CONFIG=/etc/portage/aimerge.json .venv/bin/aimerge -p @world \
+  > /tmp/out.txt 2> /tmp/err.txt
+# ключ кэша: флаг вне набора пакета / флаг внутри набора / откат
+sudo USE="-kde"  AIMERGE_CONFIG=/etc/portage/aimerge.json .venv/bin/aimerge -p app-editors/vim 2>&1 | grep -c tiering
+sudo USE="-gpm"  AIMERGE_CONFIG=/etc/portage/aimerge.json .venv/bin/aimerge -p app-editors/vim 2>&1 | grep -c tiering
+sudo             AIMERGE_CONFIG=/etc/portage/aimerge.json .venv/bin/aimerge -p app-editors/vim 2>&1 | grep -c tiering
+```
+
+Проверено 2026-11-30:
+
+```
+aimerge: plan has 686 package(s), 673 without a cached risk tier (~56min 5s of model
+  calls at ~5s each, ~2s of host evidence already collected)
+aimerge: tiering 1/673 sys-devel/gnuconfig-20260517
+aimerge: tiering 36/673 x11-libs/xtrans-1.6.0
+```
+
+- смета напечатана **до** первого `sending request to LLM` (строки 28–30 `/tmp/err.txt`);
+- `grep -c '^aimerge: ' /tmp/out.txt` → 0 при 691 строке `ebuild`: stdout — только
+  вывод emerge, смета и прогресс в stderr;
+- `grep -n 'aimerge: running:'` → ровно один `emerge -p @world`: мутаций не было;
+- сборка снимки на 686 пакетах — ~2 с (строка сметы), что и было обещано в design;
+- прогон остановлен на 36-м пакете (полный цикл — тот самый час с лишним, ради
+  которого затеян `tier-classification-throughput`); запись кэша при этом атомарна,
+  файл остался читаемым.
+
+Кэш после (`/var/lib/aimerge/tiers.json`):
+
+| было | стало |
+|---|---|
+| схема v1, 151 запись, 20 575 байт | `version: 2`, 41 запись + `prior` 151, 462 147 байт |
+
+Ни одна прежняя запись не потеряна: 151 ушла в `prior` и в новом запросе всплывает
+как `previously classified as: 5 (rest) — re-evaluate on the evidence above`
+(проверено на `app-alternatives/ninja` эхом запроса). Запись схемы v2 на
+`app-editors/vim`: `flags_key` — 31 подписанный флаг (`+lua`, `-selinux`,
+`+python_single_target_python3_13`), `use_state` — 470 флагов (весь эффективный
+`USE`, а не только ключ), `deps_summary` с пересечениями (`in_system:
+virtual/editor, virtual/pager`), `answer` — сырой JSON модели.
+
+Ключ кэша, три прогона подряд по `grep -c tiering`:
+
+| правка | строк прогресса | смысл |
+|---|---|---|
+| `USE=-kde` (флага нет в IUSE vim) | 0 | попадание: флаг вне набора пакета ключ не меняет |
+| `USE=-gpm` (флаг есть в IUSE vim) | 1 | промах по `app-editors/vim`, остальное из кэша |
+| без правки (откат) | 0 | прежняя раскладка снова попадает, обе записи живут |
+
+Стоимость вызова после изменения (36 запросов того же прогона, по парам
+`tiering … → LLM answered in Ns`): медиана 5.9 с, среднее 11.5 с, максимум 56.5 с.
+`CLASSIFY_SECONDS_PER_CALL` поднят до измеренного среднего (11.5), иначе смета
+обещала бы ~56 минут там, где цикл идёт вдвое дольше: тот же план теперь читается
+`~2h 9min of model calls at ~12s each`. Размер записи ~11 КБ — это
+вход и в открытый вопрос design про кап/сжатие `use_state` (673 записи ≈ 7 МБ).

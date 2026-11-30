@@ -99,3 +99,23 @@ def test_honest_seam_queue_matches_live_resolve():
                  if not getattr(p, "installed", False)}
     assert set(queue) <= {c for c in scheduled if c}
     assert all("/" in cpv for cpv in queue)
+
+
+@pytest.mark.integration
+def test_tier_evidence_seams_on_the_live_host():
+    """tier-classification-evidence 1.5: the three evidence seams against real
+    portage — index cached, reverse deps only from the installed tree, effective
+    USE readable through a reused settings clone."""
+    ctx = pc.portage_context()
+    assert ctx.reverse_deps_index() is ctx.reverse_deps_index()  # one scan per run
+
+    installed = set(pc.installed_cpvs())
+    dependents = ctx.reverse_deps("dev-libs/glib")
+    assert len(dependents) > 50, "glib must have dependents on a desktop host"
+    assert set(dependents) <= installed  # D2: installed tree only
+
+    cpv = max(ctx._dbapi("porttree").cp_list("dev-libs/glib"))
+    state = ctx.package_use_state(cpv)
+    assert state["use"] and state["iuse"]
+    assert len(state["use"]) > 100, "effective USE is host-wide, not just IUSE"
+    assert ctx.depends_on(cpv) == tuple(sorted(ctx.depends_on(cpv)))

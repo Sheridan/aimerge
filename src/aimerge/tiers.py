@@ -6,15 +6,26 @@ autonomy matrix and doctor (spec: risk-tiers).
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
+import stat
+import sys
+import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from aimerge import ui
 from aimerge.llm import LLMError
 
 CACHE_PATH = "/var/lib/aimerge/tiers.json"
+
+# v2 (change tier-classification-evidence D6): key = cat/pkg + flag state +
+# @system bit, record = tier + reason + raw answer + snapshots. A file without
+# `version` is v1 (key = cat/pkg only) and migrates as `prior`.
+CACHE_SCHEMA_VERSION = 2
 
 # Only unambiguous, nomenclature-core entries; the LLM handles the long tail.
 DEFAULT_HINTS: dict[str, int] = {
@@ -229,7 +240,12 @@ CLASSIFY_SYSTEM = (
     "You classify Gentoo packages into risk levels: " + classify_scale() + ". "
     "Answer ONLY JSON: {\"tier\": <int 1-5>, \"reason\": \"<short>\"}, where tier is "
     "the ordinal of the level you chose. In `reason`, call the level by its name. "
-    "When unsure between two levels, answer the lower ordinal."
+    "When unsure between two levels, answer the lower ordinal. "
+    "The request may carry evidence measured on this host: how many installed "
+    "packages depend on it, what it depends on, its effective USE flags, and "
+    "whether it or its dependents sit in @system/@world. Weigh it — the number of "
+    "installed dependents is what turns a level from a guess into a judgement. "
+    "A line about a previous classification is history, not an answer: re-evaluate."
 )
 
 
@@ -239,6 +255,10 @@ class Classification:
     tier: int
     source: str  # hint | cache | llm | fallback
     reason: str = ""
+    # "collected" — the host snapshot backed this answer; "unavailable" — portage
+    # gave nothing and the level came from the bare name (spec: risk-tiers, D9);
+    # "none" — no evidence was needed (hint, fallback).
+    evidence: str = "none"
 
 
 def package_of(atom_or_cpv: str) -> str:
@@ -250,6 +270,12 @@ def package_of(atom_or_cpv: str) -> str:
 
 
 class TierService:
+    """Hint -> cache -> LLM -> conservative fallback (spec: risk-tiers).
+
+    A record is keyed by the package, the signed state of its own flags and the
+    @system bit (D4/D5), and it stores everything that produced the answer, so a
+    later change can re-read the evidence instead of re-asking the model (D6)."""
+
     def __init__(
         self,
         client=None,
@@ -259,55 +285,250 @@ class TierService:
         self.client = client
         self.hints = DEFAULT_HINTS if hints is None else hints
         self.cache_path = Path(cache_path) if cache_path else None
-        self._cache: dict | None = None
+        self._entries: dict | None = None
+        self._prior: dict = {}
+
+    # ------------------------------- cache I/O --------------------------------
 
     def _load(self) -> dict:
-        if self._cache is None:
-            if self.cache_path and self.cache_path.exists():
-                try:
-                    self._cache = json.loads(self.cache_path.read_text())
-                except json.JSONDecodeError:
-                    self._cache = {}
-            else:
-                self._cache = {}
-        return self._cache
+        """Validated v2 entries — or an empty cache after an honest warning when the
+        file cannot be trusted (D7). A silent `{}` is exactly what used to swallow
+        18 collected answers, so every path out of here says why."""
+        if self._entries is None:
+            self._prior = {}
+            self._entries = {}
+            if self.cache_path is not None and self.cache_path.exists():
+                self._read(self.cache_path)
+        return self._entries
 
-    def _store(self, cp: str, tier: int, reason: str) -> None:
-        cache = self._load()
-        cache[cp] = {"tier": tier, "reason": reason}
-        if self.cache_path:
-            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            self.cache_path.write_text(json.dumps(cache, ensure_ascii=False, indent=1))
+    def _read(self, path: Path) -> None:
+        try:
+            text = path.read_text()
+        except OSError as exc:
+            _warn(f"risk-tier cache {path} is unreadable ({exc}); "
+                  "treating it as empty for this run")
+            return
+        try:
+            data = json.loads(text)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            _warn(f"risk-tier cache {path} is not valid JSON ({exc}); treating it as "
+                  f"empty: about {_suspect_entries(text)} record(s) lost")
+            return
+        if not isinstance(data, dict):
+            _warn(f"risk-tier cache {path} is not a tier cache; treating it as empty")
+            return
+        if data.get("version") != CACHE_SCHEMA_VERSION:
+            # v1: key was cat/pkg alone. Its level becomes history for the new
+            # request (D6), never a hit — the flags it says nothing about decide.
+            self._prior = _legacy_records(data)
+            return
+        entries = data.get("entries")
+        if not isinstance(entries, dict):
+            _warn(f"risk-tier cache {path} has no entries object; treating it as empty")
+            return
+        self._entries = {k: r for k, r in entries.items() if _valid_record(r)}
+        dropped = len(entries) - len(self._entries)
+        if dropped:
+            _warn(f"risk-tier cache {path}: {dropped} record(s) do not match the schema "
+                  "and were skipped")
+        prior = data.get("prior")
+        if isinstance(prior, dict):
+            self._prior = _legacy_records(prior)
 
-    def classify(self, atom_or_cpv: str, in_system_set: bool = False) -> Classification:
+    def _write(self, payload: dict) -> None:
+        """Atomic replace (D7): a crash mid-write leaves the previous full file on
+        disk, never a half-written one. Ownership mirrors the file being replaced so
+        a run under sudo cannot strand the cache on an unreadable uid."""
+        path = self.cache_path
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(payload, ensure_ascii=False, indent=1)
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            _mirror_ownership(path, tmp)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def _payload(self) -> dict:
+        payload = {"version": CACHE_SCHEMA_VERSION, "entries": self._load()}
+        if self._prior:
+            payload["prior"] = self._prior
+        return payload
+
+    # ------------------------------ key and lookup ----------------------------
+
+    @staticmethod
+    def key_for(cp: str, evidence: PackageEvidence | None) -> str:
+        flags = (flag_state(evidence.iuse, evidence.use_state)
+                 if evidence is not None and evidence.available else ())
+        return cache_key(cp, flags, bool(evidence and evidence.in_system))
+
+    def lookup(self, atom_or_cpv: str, evidence: PackageEvidence | None = None) -> dict | None:
+        record = self._load().get(self.key_for(package_of(atom_or_cpv), evidence))
+        return record if _valid_record(record) else None
+
+    def needs_model(self, atom_or_cpv: str, evidence: PackageEvidence | None = None) -> bool:
+        """Would classifying this package cost an LLM call? Cheap by design: the
+        caller has already collected the evidence the key needs (D8 — the estimate
+        is built from this, before the first request)."""
+        if package_of(atom_or_cpv) in self.hints:
+            return False
+        return self.lookup(atom_or_cpv, evidence) is None
+
+    def known_levels(self) -> dict[str, int]:
+        """Every level already known on this host: hints plus cache records. Feeds
+        the "known levels among dependents" line of the aggregate (D3)."""
+        levels = dict(self.hints)
+        for record in self._load().values():
+            cp = record.get("cp")
+            if isinstance(cp, str) and cp not in levels:
+                levels[cp] = record["tier"]
+        return levels
+
+    def prior_level(self, cp: str, evidence: PackageEvidence | None = None) -> int | None:
+        """A level already recorded for this package under a DIFFERENT key: a v1
+        record, or a v2 record of another flag layout. It is history for the new
+        request, never the answer itself (spec: «Старые записи не выброшены»)."""
+        self._load()
+        legacy = self._prior.get(cp)
+        if legacy:
+            return legacy["tier"]
+        key = self.key_for(cp, evidence)
+        for other, record in self._entries.items():
+            if other != key and record.get("cp") == cp:
+                return record["tier"]
+        return None
+
+    # ------------------------------- classify ---------------------------------
+
+    def classify(
+        self,
+        atom_or_cpv: str,
+        in_system_set: bool = False,
+        evidence: PackageEvidence | None = None,
+        summary: dict | None = None,
+    ) -> Classification:
         cp = package_of(atom_or_cpv)
         if cp in self.hints:
+            # a hint needs no snapshot and no model (spec: risk-tiers)
             return Classification(cp, self.hints[cp], "hint", "deterministic nomenclature")
-        entry = self._load().get(cp)
-        if isinstance(entry, dict) and 1 <= entry.get("tier", 0) <= 5:
-            return Classification(cp, entry["tier"], "cache", entry.get("reason", ""))
+        if evidence is None:
+            evidence = unavailable_evidence(atom_or_cpv, in_system=in_system_set)
+        record = self.lookup(atom_or_cpv, evidence)
+        if record is not None:
+            return Classification(cp, record["tier"], "cache", record.get("reason", ""),
+                                  evidence=evidence.source)
         if self.client is None:
-            return self._fallback(cp, "no LLM client")
-        hint = " Package is a member of @system." if in_system_set else ""
+            return self._fallback(cp, "no LLM client", evidence)
+        if evidence.available and summary is None:
+            summary = deps_summary(evidence)
+        prior = self.prior_level(cp, evidence)
         try:
             resp = self.client.chat(
                 [
                     {"role": "system", "content": CLASSIFY_SYSTEM},
-                    {"role": "user", "content": f"Classify package: {cp}.{hint}"},
+                    {"role": "user", "content": classify_request(cp, evidence, summary, prior)},
                 ]
             )
         except LLMError as exc:
-            return self._fallback(cp, f"LLM unavailable: {exc}")
+            return self._fallback(cp, f"LLM unavailable: {exc}", evidence)
         parsed = _parse_tier_json(resp.content)
         if parsed is None:
-            return self._fallback(cp, "unparseable model answer")
+            return self._fallback(cp, "unparseable model answer", evidence)
         tier, reason = parsed
-        self._store(cp, tier, reason)
-        return Classification(cp, tier, "llm", reason)
+        self._store(cp, tier, reason, evidence=evidence, summary=summary,
+                    answer=_answer_json(resp.content))
+        return Classification(cp, tier, "llm", reason, evidence=evidence.source)
+
+    def _store(
+        self,
+        cp: str,
+        tier: int,
+        reason: str,
+        *,
+        evidence: PackageEvidence | None = None,
+        summary: dict | None = None,
+        answer: dict | None = None,
+    ) -> None:
+        entries = self._load()
+        collected = evidence is not None and evidence.available
+        entries[self.key_for(cp, evidence)] = {
+            "tier": tier,
+            "reason": reason,
+            "answer": answer or {},
+            "flags_key": list(flag_state(evidence.iuse, evidence.use_state)) if collected else [],
+            # the whole snapshot, not only the key's subset (spec: «Полный снимок сохраняется»)
+            "use_state": list(full_use_state(evidence.iuse, evidence.use_state) or ()) if collected else [],
+            "deps_summary": summary or {},
+            "in_system": bool(evidence and evidence.in_system),
+            "cp": cp,
+            "evidence": evidence.source if evidence is not None else "none",
+        }
+        self._write(self._payload())
 
     @staticmethod
-    def _fallback(cp: str, reason: str) -> Classification:
-        return Classification(cp, 1, "fallback", f"conservative default: {reason}")
+    def _fallback(cp: str, reason: str, evidence: PackageEvidence | None = None) -> Classification:
+        return Classification(cp, 1, "fallback", f"conservative default: {reason}",
+                              evidence=evidence.source if evidence is not None else "none")
+
+
+def _valid_record(record) -> bool:
+    return (isinstance(record, dict)
+            and isinstance(record.get("tier"), int)
+            and not isinstance(record.get("tier"), bool)
+            and 1 <= record["tier"] <= 5)
+
+
+def _legacy_records(data) -> dict:
+    """v1 `{cat/pkg: {"tier": .., "reason": ..}}`, and the `prior` section of a v2
+    file, read as the history map (D6): only a sane level survives."""
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(cp): {"tier": record["tier"], "reason": str(record.get("reason", ""))}
+        for cp, record in data.items()
+        if _valid_record(record)
+    }
+
+
+def _first_sibling(path: Path):
+    try:
+        for entry in sorted(path.parent.iterdir()):
+            if entry.is_file():
+                return entry
+    except OSError:
+        return None
+    return None
+
+
+def _mirror_ownership(path: Path, tmp: str) -> None:
+    """The replacement takes the mode and owner of the file it replaces, or of the
+    first neighbour in `/var/lib/aimerge` when there is nothing to replace yet."""
+    source = path if path.exists() else _first_sibling(path)
+    if source is None:
+        return
+    try:
+        info = os.stat(source)
+    except OSError:
+        return
+    try:
+        os.chmod(tmp, stat.S_IMODE(info.st_mode))
+    except OSError:
+        pass
+    try:
+        os.chown(tmp, info.st_uid, info.st_gid)
+    except OSError:
+        pass  # not root: mkstemp's own 0600 for the invoking uid is still conservative
 
 
 def _parse_tier_json(text: str) -> tuple[int, str] | None:
@@ -322,6 +543,188 @@ def _parse_tier_json(text: str) -> tuple[int, str] | None:
     if isinstance(tier, bool) or not isinstance(tier, int) or not 1 <= tier <= 5:
         return None
     return tier, str(data.get("reason", ""))
+
+
+# ---------------- host evidence for the classifier (evidence change D1-D3) ----
+
+# IUSE marks defaults on the flag token (`+introspection`, `-test`); the marker
+# describes the default, it is not part of the flag name.
+_FLAG_MARKERS = "-+?*"
+
+# D3: the prompt gets numbers plus only the intersections worth naming. 165 CPVs
+# are a stronger signal as a number than as a list, and the list breaks the budget.
+EVIDENCE_CATEGORY_CAP = 12
+EVIDENCE_LIST_CAP = 10
+EVIDENCE_FLAG_CAP = 60
+
+EVIDENCE_COLLECTED = "collected"
+EVIDENCE_UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True)
+class PackageEvidence:
+    """What the host says about one package (D1). `source` is `collected` when
+    portage answered and `unavailable` when it did not: classification then falls
+    back to the bare name and says so, it never blocks (D9)."""
+
+    cpv: str
+    dependencies: tuple[str, ...] = ()
+    dependents: tuple[str, ...] = ()
+    use_state: tuple[str, ...] = ()
+    iuse: tuple[str, ...] = ()
+    in_system: bool = False
+    source: str = EVIDENCE_COLLECTED
+
+    @property
+    def available(self) -> bool:
+        return self.source == EVIDENCE_COLLECTED
+
+
+def unavailable_evidence(cpv: str, in_system: bool = False) -> PackageEvidence:
+    return PackageEvidence(cpv=cpv, in_system=in_system, source=EVIDENCE_UNAVAILABLE)
+
+
+def _flag_names(tokens) -> set[str]:
+    return {name for name in (str(tok).strip(_FLAG_MARKERS) for tok in (tokens or ())) if name}
+
+
+def flag_state(iuse, use) -> tuple[str, ...]:
+    """The cache key's payload (D4): every flag the package itself declares — IUSE,
+    which carries the USE_EXPAND group values it touches — signed `+flag`/`-flag`,
+    sorted. A host-wide flag the package does not declare is not in here, so
+    flipping it cannot invalidate the answer; neither is the version."""
+    declared = _flag_names(iuse)
+    enabled = set(use or ())
+    return tuple(f"+{f}" if f in enabled else f"-{f}" for f in sorted(declared))
+
+
+def full_use_state(iuse, use) -> tuple[str, ...] | None:
+    """The whole effective USE snapshot of the package, signed (D4): kept in the
+    record so an answer can be re-checked, never used as a key — that would let one
+    `make.conf` edit invalidate the entire cache."""
+    if use is None:
+        return None
+    enabled = set(use)
+    names = enabled | _flag_names(iuse)
+    return tuple(sorted(f"+{f}" if f in enabled else f"-{f}" for f in names))
+
+
+def cache_key(cp: str, flags=(), in_system: bool = False) -> str:
+    """v2 record key (D4/D5): `cat/pkg` + digest of the signed flag state + the
+    @system bit. Flag order and package version are not in the key; an empty flag
+    set (a host without portage) digests to a stable `no-flags` and still caches."""
+    values = tuple(flags or ())
+    digest = ("no-flags" if not values
+              else hashlib.sha1("\0".join(values).encode()).hexdigest()[:12])
+    return f"{cp}|{digest}|{'system' if in_system else 'other'}"
+
+
+def deps_summary(evidence: PackageEvidence, *, known_levels: dict[str, int] | None = None,
+                 system_cps=(), world_cps=()) -> dict:
+    """Collapse the evidence into prompt-sized numbers (D3). Only the intersections
+    with @system/@world are named, everything else is a count, and `truncated` says
+    so explicitly when a cap cut the listing."""
+    dependents = {package_of(cpv) for cpv in (evidence.dependents or ())}
+    by_category = Counter(cp.split("/")[0] for cp in dependents if "/" in cp)
+    ranked = sorted(by_category, key=lambda cat: (-by_category[cat], cat))
+    system = sorted(cp for cp in dependents if cp in set(system_cps or ()))
+    world = sorted(cp for cp in dependents if cp in set(world_cps or ()))
+    levels = Counter(
+        tier_name_or_unknown(level)
+        for cp, level in (known_levels or {}).items()
+        if cp in dependents
+    )
+    categories_more = max(0, len(ranked) - EVIDENCE_CATEGORY_CAP)
+    system_more = max(0, len(system) - EVIDENCE_LIST_CAP)
+    world_more = max(0, len(world) - EVIDENCE_LIST_CAP)
+    return {
+        "dependencies": len(evidence.dependencies or ()),
+        "dependents": len(dependents),
+        "dependents_installed": len(evidence.dependents or ()),
+        "by_category": {cat: by_category[cat] for cat in ranked[:EVIDENCE_CATEGORY_CAP]},
+        "categories_more": categories_more,
+        "in_system": system[:EVIDENCE_LIST_CAP],
+        "in_system_more": system_more,
+        "in_world": world[:EVIDENCE_LIST_CAP],
+        "in_world_more": world_more,
+        "levels": {name: levels[name] for name in sorted(levels)},
+        "truncated": bool(categories_more or system_more or world_more),
+    }
+
+
+def _listing(values, more: int) -> str:
+    text = ", ".join(values)
+    return f"{text} (+{more} more)" if more else text
+
+
+def classify_request(cp: str, evidence: PackageEvidence | None = None,
+                     summary: dict | None = None, prior: int | None = None) -> str:
+    """The user turn of a classification request (D3): the name plus host evidence.
+    Without evidence this is exactly the old one-line request (D9) — classification
+    must keep working where portage is not."""
+    if evidence is None or not evidence.available:
+        # No portage: the bare name, as before — but @system membership is ours to
+        # know without portage, and it is part of the cache key (D5).
+        if evidence is not None and evidence.in_system:
+            return f"Classify package: {cp}. Package is a member of @system."
+        return f"Classify package: {cp}."
+    summary = summary if summary is not None else deps_summary(evidence)
+    lines = [f"Classify package: {cp}. Package cpv: {evidence.cpv}."]
+    if evidence.in_system:
+        lines.append("Package is a member of @system.")
+    lines.append("Host evidence for this package:")
+    lines.append(f"  it depends on {summary['dependencies']} package(s)")
+    categories = ", ".join(f"{cat} {n}" for cat, n in summary["by_category"].items())
+    if summary["categories_more"]:
+        categories += f", +{summary['categories_more']} more categories"
+    dependents = summary["dependents"]
+    lines.append(f"  installed packages that depend on it: {dependents}"
+                 + (f" ({categories})" if categories else ""))
+    if summary["in_system"]:
+        lines.append("  among them in @system: "
+                     + _listing(summary["in_system"], summary["in_system_more"]))
+    if summary["in_world"]:
+        lines.append("  among them in @world: "
+                     + _listing(summary["in_world"], summary["in_world_more"]))
+    if summary["levels"]:
+        lines.append("  risk levels already known among them: "
+                     + ", ".join(f"{name} {n}" for name, n in summary["levels"].items()))
+    flags = flag_state(evidence.iuse, evidence.use_state)
+    if flags:
+        listed = list(flags)[:EVIDENCE_FLAG_CAP]
+        more = max(0, len(flags) - EVIDENCE_FLAG_CAP)
+        lines.append("  effective USE of this package: " + " ".join(listed)
+                     + (f" (+{more} more flags)" if more else ""))
+    if prior is not None:
+        lines.append(f"  previously classified as: {prior} (`{tier_name(prior)}`) — "
+                     "re-evaluate on the evidence above")
+    return "\n".join(lines)
+
+
+def _answer_json(text: str) -> dict:
+    """The raw model answer kept verbatim in the record (D6) — the layer
+    `tier-answer-aggregate` reads. Unparseable stores {}: the tier is validated by
+    `_parse_tier_json` before anything is written."""
+    m = re.search(r"\{.*\}", str(text or ""), re.DOTALL)
+    if not m:
+        return {}
+    try:
+        data = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _warn(message: str) -> None:
+    """Cache trouble is operator-visible (D7). A tiny indirection, so tests can
+    count the warnings that reach the console."""
+    print(ui.warn(message), file=sys.stderr)
+
+
+def _suspect_entries(text: str) -> int:
+    """How many records a corrupt file looks like it held — best effort: the point
+    is that the operator learns the size of the loss, not an exact count."""
+    return str(text or "").count('"tier"')
 
 
 # ------------------- consumer helpers (spec: single source of truth) -----------
