@@ -868,3 +868,40 @@ aimerge plan digest:
   (проверка 2.7 и нашла дефект: ветка «нет клиента» стояла перед правилом, и хост без
   эндпоинта терял 183 пакета, которые правило умеет закрывать само; исправлено, тест
   `test_the_rule_answers_on_a_host_without_a_model`).
+
+Вторая половина проверки — объявление поверх **совпавшей** записи кэша и снятие
+объявления. Два пакета с готовыми записями (`app-arch/7zip` — `rest`, `app-arch/zstd` —
+`boot`), конфиг без endpoint, три прогона подряд (`-p` на два атома, обращений к модели
+везде 0):
+
+```bash
+printf 'app-arch/7zip\n' | sudo tee /tmp/aimerge-tiers/network/manual
+printf 'app-arch/zstd\n' | sudo tee /tmp/aimerge-tiers/display/manual
+```
+
+| прогон | `app-arch/7zip-26.06` | `app-arch/zstd-1.6.0` |
+|---|---|---|
+| без объявления | `tier 5`, `source: cache` | `tier 1`, `source: cache` |
+| объявлены `network` / `display` | `tier 3`, `source: declared` | `tier 4`, `source: declared` |
+| строки убраны | `tier 5`, `source: cache` | `tier 1`, `source: cache` |
+
+Ключ кэша при этом совпадал (одна и та же машина, те же флаги), то есть объявление
+выиграло именно у прочитанной записи; контрольная сумма `/var/lib/aimerge/tiers.json`
+до первого прогона и после третьего — `d43528218c899dabedac7589fde39bdb`, обе записи в
+нём остались с прежними уровнями и `source: llm`.
+
+### Потолок по времени в безвопросном прогоне (побочный замер)
+
+`-p -uDN app-arch/7zip app-arch/zstd` боевым конфигом (дефолты `tier_max_calls: 90`,
+`tier_max_seconds: 600`) развернулся в 50 пакетов, 41 без записи кэша. Разбор шёл 399 с,
+35 пакетов закрыты моделью, и оставшиеся 6 получили консервативный уровень — сработала
+граница **времени**, а не числа вызовов:
+
+```
+aimerge: plan has 50 package(s), 41 without a cached risk tier (~7min 52s of model
+  calls at ~12s each, ~0s of host evidence already collected)
+aimerge: closed before the model: 1 declared, 8 cache
+```
+
+Вопроса не было: прогон без терминала, и это то поведение, которое требует спека —
+за границей в неинтерактиве пакет молча получает `fallback` и в кэш не пишется.
