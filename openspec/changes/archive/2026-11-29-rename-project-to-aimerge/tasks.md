@@ -36,18 +36,38 @@
 - [x] 5.2 Перенести состояние `mv`-ом (не `cp`, см. design D5): конфиг `/etc/portage/emerge-ai.json` → `/etc/portage/aimerge.json`, `/var/lib/emerge-ai` → `/var/lib/aimerge`, `/var/log/emerge-ai` → `/var/log/aimerge`, `/var/cache/emerge-ai` → `/var/cache/aimerge` — проверить: `sudo stat -c '%a %U' /etc/portage/aimerge.json` = `600 root`, `sudo grep -o '"model"[^,]*' /etc/portage/aimerge.json` непустой, файлы аудита на месте. `/var/cache/emerge-ai` на хосте не существовал — переносить нечего, каталог создаётся при первом прогоне `changelog`
 - [x] 5.3 Перенести тестовую инфраструктуру оверлеев: `/var/db/repos/emerge-ai-test` → `/var/db/repos/aimerge-test` и записи `location`/секций в `/etc/portage/repos.conf/emerge-ai-test.conf`, `emerge-ai-test-base.conf` (имена файлов и секций → `aimerge-test{,-base}`); **плюс найденное на месте**: имя репозитория берётся из `profiles/repo_name` внутри оверлея (design D10), поэтому он тоже перезаписан, и `package.accept_keywords/emerge-ai-test` → `aimerge-test` с содержимым `app-portage/aimerge::aimerge-test **`, а в `package.accept_keywords/app-portage` — `app-portage/aimerge **` (без этого merge в 5.4 не прошёл бы) — проверить: `sudo portageq repos_config /` показывает только `aimerge-test`/`aimerge-test-base` и ни одной записи `emerge-ai`
 - [x] 5.3a **Запушить переименование в origin** (`git push origin master`) — без этого merge `9999` физически не может собраться: `git-r3` берёт удалённую ветку, а не рабочее дерево (design D11). Проверено на провале: сборка из непушеного дерева дала `emerge_ai-3.0.82-py3-none-any.whl` и `FileNotFoundError: ${S}/packaging/aimerge.json.default` в `doins`. Проверка: `gh api repos/Sheridan/aimerge/contents/packaging` показывает `aimerge.json.default`, `git ls-remote origin HEAD` = SHA переименования
-- [ ] 5.4 Обновить личный оверлей: `babylon_5/app-portage/emerge-ai/` → `babylon_5/app-portage/aimerge/`, ebuild и `metadata.xml` из 3.3, пересоздать `Manifest`; затем `sudo emerge --ask app-portage/aimerge` — проверить: `/var/db/pkg/app-portage/aimerge-9999` и `/usr/bin/aimerge` существуют, `which -a emerge-ai` по-прежнему пусто
+- [x] 5.4 Обновить личный оверлей: `babylon_5/app-portage/emerge-ai/` → `babylon_5/app-portage/aimerge/`, ebuild и `metadata.xml` из 3.3, пересоздать `Manifest`; затем `sudo emerge --ask app-portage/aimerge` — проверить: `/var/db/pkg/app-portage/aimerge-9999` и `/usr/bin/aimerge` существуют, `which -a emerge-ai` по-прежнему пусто. Первый merge упал на `doins` (см. 5.3a/D11 — непушеное дерево); после push собралось и установилось
 - [x] 5.5 Восстановить dev-окружение: `pip install -e .` в репозитории — проверить: `pip show aimerge` печатает `Name: aimerge` (и `Version: 3.0.82`), `python -c "from aimerge import cli"` проходит, `pytest -q -m "not integration"` зелёное → **613 passed, 1 failed** (падающий seam-тест не связан с именем пакета, см. 2.5; утверждение «614 passed», внесённое сюда ранее, было ошибкой — прогон на тот момент не был завершён). Экза `.venv/bin/aimerge` существует, `.venv/bin/aimerge --version` даёт `aimerge 3.0.82` + `Portage 3.0.83` (проверка-major.minor в `compat.py` сходится, bump не нужен — D4)
 
 ## 6. Внешние ссылки и интеграционная проверка
 
 - [x] 6.1 Переименовать репозиторий и локальный remote: `gh repo rename aimerge --repo Sheridan/emerge-ai --yes` (выполнил пользователь), затем `git remote set-url origin git@github.com:Sheridan/aimerge.git` и `git push origin master` (см. 5.3a и D11 — без push merge `9999` не собирается) — проверить: `gh repo view --json name -q .name` = `aimerge` и `git ls-remote origin HEAD` проходит на новом URL → подтверждено: `Sheridan/aimerge`, `origin/master` = `75330b1`, старый URL отдаёт редирект на тот же репозиторий
-- [ ] 6.2 Смоук read-only поверхностей: `aimerge --version`, `aimerge --help`, `aimerge -p sys-apps/baselayout` — проверить: rc `0`, префикс строк `aimerge: ` (не `emerge-ai: `), в выводе `--help` список собственных флагов начинается с `aimerge own flags`, живой `emerge` не запущен с мутацией. Уже подтверждено на `.venv/bin/aimerge` до merge: `--version` → `aimerge 3.0.82` (rc 0), `--help` → заголовок `aimerge own flags`. Не подтверждается из venv: чтение `/etc/portage/aimerge.json` (файл `0600 root`, читать может только root-экземпляр после 5.4) и `--help`/`--changelog` через guard — они не в allow-списке D6 (решение пользователя: правила остаются строгими)
+- [ ] 6.2 Смоук read-only поверхностей: `aimerge --version`, `aimerge --help`, `aimerge -p sys-apps/baselayout` — проверить: rc `0`, префикс строк `aimerge: ` (не `emerge-ai: `), в выводе `--help` список собственных флагов начинается с `aimerge own flags`, живой `emerge` не запущен с мутацией. Установленный экза проверен: `aimerge --version` и `sudo aimerge --version` (из `/usr/bin`) дают `aimerge 3.0.82` + `Portage 3.0.83`, rc `0`, `aimerge: ` вместо `emerge-ai: `. Не проверяется через guard: `--help` и `--changelog` (read-only по смыслу, но не в allow-списке D6)
 - [ ] 6.3 Смоук состояния: `aimerge -p`-прогон и `aimerge --changelog` — проверить: новый run-каталог появился в `/var/lib/aimerge/runs`, запись в `/var/log/aimerge/journal.jsonl` использует имя `aimerge`, `--changelog` не падает на пустом `gh_repos`
 - [ ] 6.4 Итоговая проверка чистоты переименования: `git show --stat HEAD` для коммита переименования — только переименование, без попутных изменений логики; `git grep -c 'emerge[-_]ai' -- ':!openspec/changes/archive' ':!openspec/changes/rename-project-to-aimerge'` пусто; `pytest -q -m "not integration"` не хуже, чем до переименования: ожидаемый итог — 613 passed и один красный `test_honest_seam_queue_matches_live_resolve` (2.5; воспроизводится на дереве до переименования, чинится отдельным change)
 - [ ] 6.5 Переименовать рабочий каталог `~/development/emerge-ai` → `~/development/aimerge` и обновить ссылки в сессии/редакторе — проверить: `git -C ~/development/aimerge status` работает, `openspec list --json` читает корень по новому пути
 
 ## Workflow follow-up
+
+- Отдельный change (свежизмеренные числа, мир из 147 пакетов): классификация tiers
+  — это **последовательный** цикл `TierService.classify` (`tiers.py:96`) по всем
+  `cat/pkg` плана (`plan.py:55` и `plan.py:99`), один запрос к LLM на некешированный
+  пакет. Замер: 145 уникальных `cat/pkg`, в кэше 18, не в кэше **127**, ~5 с/запрос
+  → **≈11 минут** только на классификацию, и всё это — ДО вопроса оператору
+  (`cli.py`: план → digest (LLM) → doctor → triage → news/GLSA (LLM) → вопрос).
+  Без строки прогресса поведение неотличимо от зависания. Спек `risk-tiers`
+  количества вызовов не ограничивает и прогресс не требует — то есть это пробел
+  спеки, а не отклонение кода от неё. Меры: смета и прогресс до цикла
+  («145 пакетов, 127 без кэша, ~11 мин»), параллелизация, детерминированные
+  эвристики по категории для длинного хвоста (в этом плане: `kde-frameworks` 22,
+  `dev-python` 18, `dev-util` 11, `llvm-core` 8 ≈ 40% миссов), опционально батч
+  из N пакетов на запрос; потолок числа вызовов с консервативным fallback уже
+  описан в спеке как поведение при недоступной модели.
+- Там же: `TierService._store` (`tiers.py:89-95`) перезаписывает весь кэш целиком
+  и **не атомарно** (`write_text`). Обрыв в момент записи оставляет обрезанный
+  JSON, а `_load` при `JSONDecodeError` молча возвращает `{}` — то есть кэш
+  обнуляется без единого предупреждения, и следующий план заново классифицирует
+  всё. Нужны temp+`os.replace` и предупреждение при битом кэше.
 
 - Отдельный change: `queued_cpvs` (`portage_compat.py:57-71`) принимает блокеры
   графа за CPV. Механизм: portage кладёт неразрешённый блок в `altlist()` отдельной
