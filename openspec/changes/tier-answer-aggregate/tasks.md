@@ -42,11 +42,11 @@
 
 - [x] 4.1 `pytest -q -m "not integration"` зелёный; читатели `run.plan`
       (`test_cli_integration.py:49`, `test_replay_e2e.py:76`) не затронуты
-- [ ] 4.2 Live-проверка (read-only): `sudo .venv/bin/aimerge -p @world` оставил
+- [x] 4.2 Live-проверка (read-only): `sudo .venv/bin/aimerge -p @world` оставил
       `runs/<id>/tier-answers.json`; в consent-диалоге вопрос «почему у `app-editors/vim`
       такой уровень» получил ответ с обоснованием и способом получения уровня;
       усечение упомянуто с путём к полному файлу — зафиксировать в `LIVE_CHECKS.md`
-- [ ] 4.3 Live-проверка деградации: файл обоснований удалён/отсутствует — отчёт и
+- [x] 4.3 Live-проверка деградации: файл обоснований удалён/отсутствует — отчёт и
       changelog печатаются, кода возврата не меняют
 
 ## Workflow follow-up

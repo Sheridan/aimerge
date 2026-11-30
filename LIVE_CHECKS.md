@@ -905,3 +905,101 @@ aimerge: closed before the model: 1 declared, 8 cache
 
 Вопроса не было: прогон без терминала, и это то поведение, которое требует спека —
 за границей в неинтерактиве пакет молча получает `fallback` и в кэш не пишется.
+
+## Агрегат ответов классификации (tier-answer-aggregate)
+
+Хост: живой эндпоинт из `/etc/portage/aimerge.json`, экза — `.venv/bin/aimerge`. Все
+прогоны read-only или прерваны на consent-вопросе (EOF = «ничего не исполнять»);
+мутаций не было — в логах только `emerge … --pretend`. Кэш к началу: 283 записи.
+
+```bash
+sudo env LC_ALL=C.UTF-8 AIMERGE_CONFIG=/etc/portage/aimerge.json .venv/bin/aimerge -p app-editors/vim
+sudo env LC_ALL=C.UTF-8 AIMERGE_CONFIG=/etc/portage/aimerge.json .venv/bin/aimerge -p @system
+# вопрос советчику согласия: первым — ответ на вопрос потолка, иначе реплика уходит туда
+printf 'довольно\nкакие пакеты очереди относятся к boot и почему? чего в этом списке не хватает?\n' \
+  | sudo script -qec "env LC_ALL=C.UTF-8 AIMERGE_CONFIG=/etc/portage/aimerge.json \
+      .venv/bin/aimerge -a @system" /tmp/live-agg-sys2.log
+```
+
+### Файл, ссылка в дайджесте, форма строк (задача 4.2)
+
+`-p app-editors/vim` (rc 0, план из 5 пакетов) и `-p @system` (rc 0, 50 пакетов):
+
+```
+aimerge plan digest:
+  levels by source: llm 20, fallback 18, cache 6, hint 6
+  level justifications: /var/lib/aimerge/runs/4e25e80a0906/tier-answers.json
+  18 pkg(s) were not researched and sit at the conservative level
+```
+
+`tier-answers.json` в каталоге прогона — 24 957 байта, 50 строк, отсортирован от
+`boot` к `rest`; `source` разложен как `llm 20, fallback 18, cache 6, hint 6`, из них
+`deterministic: true` у 24 (прослойка, подсказка, conservative). Кэш-попадания несут
+происхождение: `source: cache` + `obtained: llm` + разобранный `answer`, то есть
+пакет, о котором в этом прогоне модель молчала, приходит со своим обоснованием.
+
+### Усечение на живом документе (задача 4.2)
+
+Бюджет общего контекста — `consent.TIER_ANSWER_BUDGET` (8 КБ). Тот же документ @system
+в общий контекст входит так:
+
+```
+блок 7 713 байта из 26 222 · truncated: true · dropped: 34 · сохранено 16 строк
+уровни сохранённых строк: boot, shell            # rest вырезан целиком
+… "dropped": 34}
+[capped; полный текст: /var/lib/aimerge/runs/0605c898d0fa/tier-answers.json]
+```
+
+Строгий конец (`boot`, `shell`) остался, отсечены целые пакеты со стороны `rest`, путь
+к полному файлу назван. Срез для разбора сбоя (`strict_slice`) на том же документе —
+13 строк и 1 501 байт, `rest` в него не входит.
+
+### Советчик согласия отвечает по агрегату (задача 4.2)
+
+`-a app-editors/vim`, вопрос «почему у app-editors/vim такой уровень и чем он
+обоснован?» — ответ взят из строк документа, способ назван прямо (EOF после реплики,
+`aimerge: interrupted; nothing changed`, обращения к модели — 1):
+
+```
+app-editors/vim-9.2.1275 — уровень rest (остальное).
+Как получен: ответ модели (llm), взят из кэша (source: cache, evidence: collected);
+это НЕ детерминированный вывод — deterministic: false.
+Доказательства: dependents 2 (virtual/editor, virtual/pager), dependencies 24,
+enabled_flags 14, in_system_set: false …
+```
+
+`-a @system`, вопрос «какие пакеты очереди относятся к boot и почему? чего в этом
+списке не хватает?» — советчик перечислил все 11 `boot`-пакетов с указанием способа на
+каждый, включая различение детерминированного и модельного (`app-alternatives/awk —
+НЕ вывод модели: fallback, консервативный уровень по умолчанию`), и сам назвал путь к
+полному документу; каталог прогона входит в read-only джейл, поэтому он дочитал файл
+инструментами (`read_file_window`, `grep_log`) вместо того, чтобы гадать про усечение.
+
+Побочное, но полезное наблюдение: свободная реплика в интерактиве сначала уходит
+**вопросу потолка** — в первом прогоне `@system` текст «какие пакеты … boot» был принят
+как указание уровня, и 12 пакетов получили `source: operator` с обоснованием
+`named by the operator in this run, not researched` и `deterministic: true` (в кэш ни
+одна такая строка не легла). Чтобы реплика дошла до советчика согласия, на вопрос
+потолка надо ответить отдельно («довольно»).
+
+### Изоляция при `-v` и чтение прогонов без файла (задачи 3.1–3.3, 4.3)
+
+Пара прогонов `-p app-editors/vim` на отдельных кэшах (`AIMERGE_TIERS_CACHE=/tmp/…`),
+с `-v` и без:
+
+```
+grep -c '\[reasoning\]' stderr(-v) → 11        grep -c '\[reasoning\]' stderr(без -v) → 0
+наборы (cpv, tier, source) в обоих агрегатах совпадают
+ни одного куска рассуждений («We need answer JSON only. Need classify …») ни в одном агрегате
+"Classify package:" — нет ни в одном агрегате
+```
+
+Тексты `reason` между прогонами различаются — это разные ответы модели, а не следствие
+`-v`; байт-в-байт равенство агрегата при фиктивном ответе закреплено тестом
+`test_verbose_dump_is_noisy_and_the_document_is_identical`.
+
+Деградация: `-p app-editors/vim` с конфигом без эндпоинта (`{"language": "ru"}`) — rc 0,
+прогон `7d4d5285fed6`, `tier_answers: null`, файла в каталоге прогона нет, и в дайджесте
+плана строки `level justifications` нет. У готового прогона файл был временно переименован —
+`state.load_run` читается (`tier_answers` указывает в никуда), пост-запусковый дайджест
+печатается и называет путь, кода возврата не меняет: ссылка, а не содержимое.

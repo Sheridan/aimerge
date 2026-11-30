@@ -427,7 +427,8 @@ def test_analysis_messages_without_a_document_read_as_before():
     ("merge the queue", False),
 ])
 def test_touches_levels(text, expected):
-    assert touches_levels(text, "Russian" if any(cy for cy in text) else "English") is expected
+    language = "Russian" if any("а" <= ch <= "я" for ch in text) else "English"
+    assert touches_levels(text, language) is expected
 
 
 def test_dialogue_answers_a_level_question_from_the_document():
