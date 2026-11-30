@@ -502,6 +502,8 @@ def _declaration_conflicts(entries: list[Declaration]) -> list[str]:
 # (LIVE_CHECKS): the bare "leaf outside @system" rule covered 45 % of the plan and
 # was wrong three times (`sys-boot/grub`, two firmware packages); requiring an
 # empty service trail covers 40 % with no false answer among the known levels.
+# The live plan then produced one more: a login greeter, which the trail did not
+# see because a greeter is not a daemon — hence the login entries below.
 # Prefixes are matched on a normalized path, so `/usr/lib64/...`, `/lib64/...` and
 # `/lib/...` say the same thing.
 
@@ -517,6 +519,16 @@ _SERVICE_PATH_PREFIXES: tuple[str, ...] = (
     "/lib/xorg/modules/", "/lib/dri/", "/lib/vdpau/", "/lib/grub/",
 )
 
+# A login entry is a different kind of trace from a daemon: nothing runs by itself,
+# but the graphical session of a person is started through it, so the honest level is
+# `display`, not `rest`. Found on the live plan, not in the 19 known levels the design
+# measured: `x11-misc/lightdm-gtk-greeter` is a leaf outside @system whose only config
+# is `/etc/lightdm/lightdm-gtk-greeter.conf` — and it is what greets you at login.
+_LOGIN_PATH_PREFIXES: tuple[str, ...] = (
+    "/etc/lightdm/", "/share/lightdm/", "/share/xsessions/", "/share/xgreeters/",
+    "/share/wayland-sessions/", "/etc/X11/Sessions/", "/lib/lightdm/",
+)
+
 
 def normalize_installed_path(path: str) -> str:
     """`/usr/lib64/systemd/system/x.service` -> `/lib/systemd/system/x.service`."""
@@ -527,10 +539,11 @@ def normalize_installed_path(path: str) -> str:
 
 
 def has_service_trace(paths) -> bool:
-    """Any installed file that starts, configures or boots something (D1)."""
+    """Any installed file that starts, configures or boots something, or that a
+    graphical login is routed through (D1)."""
     for path in (paths or ()):
         normalized = normalize_installed_path(path)
-        if normalized.startswith(_SERVICE_PATH_PREFIXES):
+        if normalized.startswith(_SERVICE_PATH_PREFIXES + _LOGIN_PATH_PREFIXES):
             return True
     return False
 

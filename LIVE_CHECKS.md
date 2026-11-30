@@ -709,3 +709,62 @@ virtual/editor, virtual/pager`), `answer` — сырой JSON модели.
 ускоряет, батч медленнее одиночных запросов и размягчает уровень, поэтому экономия
 ищётся в отказе от обращений (прослойка по содержимому файлов) и в потолке числа
 вызовов; параллельность остаётся настройкой с дефолтом 1.
+
+## Потолок разбора, объявленные уровни и прослойка (tier-classification-throughput)
+
+Хост: живой эндпоинт из `/etc/portage/aimerge.json`; экза — `.venv/bin/aimerge`
+(установленный `/usr/bin/aimerge` — сборка до изменения). Прогоны read-only (`-p`) и
+безвопросный `-uDN @world` до отказа гейта; мутаций не было. Кэш до начала сохранён:
+`sudo cp -a /var/lib/aimerge/tiers.json /root/tiers.json.pre-throughput.bak`
+(42 записи). Потолок для прогонов задан отдельным конфигом, чтобы не платить за
+полный план: `/root/aimerge-ceiling.json` — копия боевого с
+`tier_max_calls: 3`, `tier_max_seconds: 0`.
+
+```bash
+sudo env AIMERGE_CONFIG=/root/aimerge-ceiling.json .venv/bin/aimerge -p @world \
+  > /tmp/w1-o 2> /tmp/w1-e
+```
+
+Проверено 2026-11-30 (`-p @world`, `tier_max_calls=3`, rc 0):
+
+```
+aimerge: plan has 686 package(s), 453 without a cached risk tier (~1h 26min 50s of model
+  calls at ~12s each, ~3s of host evidence already collected)
+aimerge: closed before the model: 13 hint, 35 cache, 185 heuristic
+aimerge: the loop stops at 3 call(s) of model work; 450 package(s) sit past it, and what
+  is past it stays conservative unless the operator says otherwise
+aimerge: tiering 1/453 x11-libs/xtrans-1.6.0 … tiering 3/453 x11-themes/hicolor-icon-theme-0.17
+aimerge: classification budget reached — 236 of 686 package(s) have a level, in 55s
+aimerge:   so far: boot 7, shell 5, network 3, display 4, rest 217
+aimerge:   450 package(s) still have no level; continuing costs up to 3 more call(s)
+aimerge:   stopping now leaves them at the conservative level (fail-closed)
+```
+
+- смета печатает и то, что закрыто без модели, и то, что останется за потолком;
+  предварительный итог напечатан, вопроса нет (`grep -c 'continue classifying'` → 0) —
+  `-p` вопроса не задаёт;
+- `grep -c '^aimerge: ' /tmp/w1-o` → 0 при 712 строках `ebuild`: stdout — только вывод
+  emerge, смета/прогресс/итог в stderr;
+- `run.classification` прогона — `{"max_calls": 3, "max_seconds": 0, "concurrency": 1,
+  "model_calls": 3, "sources": {"cache": 35, "hint": 13, "llm": 3, "fallback": 450,
+  "heuristic": 185}}`, в дайджесте — `levels by source: fallback 450, heuristic 185,
+  cache 35, hint 13, llm 3`;
+- в кэш записано ровно то, что было получено: 42 → 230 записей, из них 185 новых
+  `source: heuristic` и 3 `source: llm`; 450 `fallback`-пакетов в кэше не появились;
+- само тирование стоило 55 с из 1658 с план-фазы. Остальное — сводка плана (185 с,
+  промпт со всеми 686 пакетами) и семь обращений агента к деградированному плану
+  (344 с). Классификатор перестал быть узким местом плана.
+
+### Прослойка на живом плане: 185 пакетов и одна ложная
+
+`source = heuristic` в кэше — 185 пакетов (27 % плана; остальные кандидаты уже были
+закрыты подсказкой или кэшем). Выборка имён — штатные `rest`: `sys-process/htop`,
+`sys-fs/ncdu`, темы курсоров, плагины openrgb, `net-analyzer/mtr`.
+
+Ложное ослабление нашлось одно, и его не было в выборке задач 1.1–1.3 (там проверялись
+19 известных уровней): `x11-misc/lightdm-gtk-greeter` — лист вне `@system`, единственный
+конфиг `/etc/lightdm/lightdm-gtk-greeter.conf`, а уровень его — `display`, потому что
+через него происходит графический вход. Следы входа (`/etc/lightdm/`, `xsessions`,
+`wayland-sessions`, `xgreeters`) добавлены к служебным следам правила, 185 записей
+`source: heuristic` из кэша вычищены: правило выводит их заново, модель для этого не
+зовётся. Открытый хвост — версия правила в самой записи кэша (`tasks.md` этого change'а).

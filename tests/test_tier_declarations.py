@@ -223,6 +223,11 @@ def test_a_leaf_without_service_traces_is_rest():
     "/usr/lib/dri/radeonsi_dri.so",
     "/etc/grub.d/10_linux",
     "/usr/lib/grub/x86_64-efi/moddep.lst",
+    # a login entry is not a daemon, and `rest` would be a lie: it is `display`
+    "/etc/lightdm/lightdm-gtk-greeter.conf",
+    "/usr/share/xsessions/hyprland.desktop",
+    "/usr/share/wayland-sessions/sway.desktop",
+    "/usr/share/xgreeters/lightdm-gtk-greeter.desktop",
 ])
 def test_a_service_trace_silences_the_rule(path):
     assert has_service_trace([path, "/usr/bin/x"]) is True
@@ -231,6 +236,8 @@ def test_a_service_trace_silences_the_rule(path):
 
 def test_a_data_package_still_qualifies():
     assert has_service_trace(["/usr/share/doc/x/readme.gz", "/usr/bin/x"]) is False
+    # the ordinary places a tool's own config lives are not a login or a service
+    assert has_service_trace(["/etc/mpv/mpv.conf", "/usr/bin/mpv"]) is False
 
 
 def test_no_dependents_because_portage_is_silent_is_not_a_rest():
