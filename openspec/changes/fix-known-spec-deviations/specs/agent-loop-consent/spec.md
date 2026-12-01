@@ -25,6 +25,12 @@ record the decision in the audit of automated decisions.
 - **THEN** the run finishes without waiting for input, and its exit code is not changed by the
   skipped questioning
 
+#### Scenario: Ask without a terminal does not ask to proceed
+- **WHEN** `aimerge -a app-editors/vim` runs with stdin that is not a terminal and without
+  `--noninteractive`
+- **THEN** nothing is read from stdin, the merge is not started, stderr names the reason and the
+  flags that let a run decide on its own, and the exit code is the one a declined merge had before
+
 #### Scenario: Interactive confirmation still asks
 
 - **WHEN** the same etc-config step runs in an interactive run (no `--pretend`, no

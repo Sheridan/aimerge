@@ -79,6 +79,20 @@ Rejected: always keep-current silently (the LLM call is wasted and `--responsibi
 never act on a decision they already paid for); always apply (an unattended mutation of `/etc`
 that bypasses the matrix).
 
+**D1b — the one-shot `Proceed?` of `-a` goes with it.** Applying D1 surfaced a second stdin read
+in the same mode: `-a` with no terminal to run the consent dialogue on fell back to
+`Proceed? (queue …) [y/N]` read from stdin (`cli.py:1344-1352`), which `consent-dialogue`
+"Non-interactive without a dialogue" already forbids ("a run with `--noninteractive` (or a
+non-TTY) … no questions are asked") while README and `cli-compat`/`run-reporting` scenarios
+described it as the scripted way to consent. Consent that cannot be given is not consent: the
+fallback is removed, such a run declines without touching stdin and stderr names both the reason
+and the flags a scripted run needs. The decline is exactly what the read produced on a closed
+stdin, and it happens under the responsibility flag too — the legacy question blocked that run
+all the same, so no mutation permission widens here. This is the one **BREAKING** behavior of the
+change: `echo y | aimerge -a cat/pkg` no longer installs anything (the exit code stays 0, the code
+of a declined `Proceed?`), and the scripted path is `--noninteractive` together with the
+responsibility flag.
+
 ### D2 — registration belongs to the write, not to the package
 
 `overlay.add_package` gains `repos_conf_dir: str | Path | None = REPOS_CONF` and calls
@@ -169,6 +183,10 @@ grows the corresponding entries so the README cannot drift from the new channels
 - D1 makes `--noninteractive -a` stricter than its current behaviour of blocking: the LLM decision
   is now usually denied. That is the same visible outcome as today's EOF path (file unchanged),
   plus an audit line and an explanation.
+- **BREAKING (D1b):** `echo y | aimerge -a cat/pkg` used to consent through the pipe and install;
+  it now declines. The migration is `--noninteractive` with the responsibility flag, which the
+  stderr line states, and README's consent section, its flag table and its exit-code table gain
+  the new wording in group 7.
 
 ## Migration
 

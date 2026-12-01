@@ -1343,14 +1343,23 @@ def main(
     queue_tiers = sorted({e.tier for e in plan.entries}) if plan is not None else []
     tiers_note = f" (queue {level_phrase(queue_tiers)})"
     if ask and not interactive and not mode.noninteractive:
-        # -a without a terminal to run the dialog on: legacy one-shot Proceed?
-        if not confirm(ui.prompt(f"Proceed?{tiers_note} [y/N] ")):
-            print(ui.info("aborted by user."), file=sys.stderr)
-            if prot.snapshot or prot.archive_dir:
-                for line in (cleanup_fn or rollback_mod.cleanup)(prot):
-                    print(ui.ok(line), file=sys.stderr)  # D5: no merge -> no point
-            state.transition(run, state.DONE, runs_dir)
-            return 0
+        # -a without a terminal to run the consent dialogue on: consent that cannot be given is
+        # not consent, so the run declines instead of reading an answer out of a pipe (design
+        # D1b; spec: agent-loop-consent "Question-free modes request no input", consent-dialogue
+        # "Non-interactive without a dialogue"). The outcome is the one the read used to produce
+        # on a closed stdin — declined merge, exit 0 — even under the responsibility flag, which
+        # the legacy question blocked all the same. The autonomy gate below is what a scripted
+        # run reaches: --noninteractive with --i-understand-the-risks.
+        print(ui.info(f"no terminal for the consent dialogue{tiers_note}: merge not attempted "
+                      "(consent cannot be given without a terminal); a scripted run goes through "
+                      "--noninteractive with "
+                      "--i-understand-what-i-am-doing-and-take-full-responsibility-for-consequences"),
+              file=sys.stderr)
+        if prot.snapshot or prot.archive_dir:
+            for line in (cleanup_fn or rollback_mod.cleanup)(prot):
+                print(ui.ok(line), file=sys.stderr)  # D5: no merge -> no point
+        state.transition(run, state.DONE, runs_dir)
+        return 0
 
     # autonomy gate (spec: agent-loop-consent): the matrix decides and audits
     # every mutation merge; the printed line carries the actual verdict (D4)

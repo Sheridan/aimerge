@@ -16,7 +16,11 @@ endpoint is unreachable.
 
 - Question-free runs (`--pretend`, `--noninteractive`, non-TTY stdin) stop reading stdin: the
   per-file etc-config confirmation is replaced by the recorded default plus an audit line, so
-  `--noninteractive -a` with a `config-protect` incident no longer blocks on input.
+  `--noninteractive -a` with a `config-protect` incident no longer blocks on input. The one-shot
+  `Proceed? [y/N]` that `-a` fell back to when there was no terminal to run the consent dialogue
+  on is gone as well: consent that cannot be given is not consent, and only the matrix's fully
+  autonomous mode proceeds (**BREAKING** for `echo y | aimerge -a …`; the scripted path is
+  `--noninteractive` together with the responsibility flag).
 - The first write into the aimerge overlay registers the repository in `/etc/portage/repos.conf`
   (and creates `profiles/repo_name` and `metadata/layout.conf`), so the copied ebuild is actually
   visible to portage at the intended priority.

@@ -162,12 +162,18 @@ def test_protection_failure_denied_aborts_before_merge(emerge_stub, ok_compat, m
     assert calls() == [["sys-libs/glibc", "--pretend"]]
 
 
-def test_protection_precedes_confirmation(emerge_stub, ok_compat, monkeypatch, tmp_path):
+def test_protection_precedes_confirmation(emerge_stub, ok_compat, monkeypatch, tmp_path, capsys):
     """system-rollback "Protection trigger before installation": the restore point
-    is created before the answer to "Proceed?"."""
+    is created before the merge is even considered, and a run that cannot be
+    answered is declined without a read of stdin (spec: agent-loop-consent
+    "Question-free modes request no input")."""
     binary, calls = emerge_stub
     order = []
-    monkeypatch.setattr(builtins, "input", lambda prompt="": (order.append("asked"), "n")[1])
+
+    def _boom(prompt=""):
+        raise AssertionError("a question-free run must not read stdin")
+
+    monkeypatch.setattr(builtins, "input", _boom)
     rc = cli.main(
         ["-a", "app-misc/foo"],
         emerge_binary=binary,
@@ -177,8 +183,9 @@ def test_protection_precedes_confirmation(emerge_stub, ok_compat, monkeypatch, t
                                       Protection(run_id=run.run_id, archive_dir="/tmp/x"))[1],
         cleanup_fn=lambda prot: (order.append("cleanup"), ["cleaned"])[1],
     )
-    assert rc == 0  # user denied the merge
-    assert order == ["protect", "asked", "cleanup"]  # point existed, then denied, then removed
+    assert rc == 0  # consent could not be given: declined, as an "n" always was
+    assert order == ["protect", "cleanup"]  # point existed, nothing merged, nothing left behind
+    assert "no terminal for the consent dialogue" in capsys.readouterr().err
     assert calls() == [["app-misc/foo", "--pretend"]]  # merge never started
 
 
@@ -196,7 +203,8 @@ def test_protection_failure_noninteractive_refuses(emerge_stub, ok_compat, tmp_p
     assert calls() == [["sys-libs/glibc", "--pretend"]]
 
 
-def test_resume_reuses_existing_recovery_point(emerge_stub, ok_compat, tmp_path, capsys):
+def test_resume_reuses_existing_recovery_point(emerge_stub, ok_compat, monkeypatch, tmp_path,
+                                                     capsys):
     binary, calls = emerge_stub
 
     def input_y(prompt=""):
@@ -204,6 +212,7 @@ def test_resume_reuses_existing_recovery_point(emerge_stub, ok_compat, tmp_path,
 
     import builtins as b
     b_input = b.input
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
     try:
         b.input = input_y
         run = state.new_run(["--resume", "-a", "sys-apps/x"], Mode())
@@ -238,6 +247,7 @@ def test_merge_failure_records_incident_context(emerge_stub, ok_compat, monkeypa
     )
     monkeypatch.setenv("EMERGE_STUB_RC", "1")
     monkeypatch.setenv("EMERGE_STUB_PRETEND_RC", "0")
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
     monkeypatch.setattr(builtins, "input", lambda prompt="": "y")
     rc = cli.main(
         ["-a", "app-misc/foo"],
@@ -707,11 +717,12 @@ class _JsonDigestClient:
 
 
 def test_ask_degraded_plan_reports_before_merge(emerge_stub, ok_compat, monkeypatch, tmp_path, capsys):
-    """Mutation mode keeps asking exactly as before: the degraded report is an
-    extra advisory block, "y" still merges
-    (spec: plan-triage "Report in mutating modes before questions")."""
+    """Mutation mode keeps asking: the degraded report is an extra advisory
+    block, "y" still merges (spec: plan-triage "Report in mutating modes before
+    questions"); the question is the consent dialogue, not the legacy one-shot."""
     binary, calls = emerge_stub
     monkeypatch.setenv("EMERGE_STUB_ERR", DEGRADED_STUB_ERR)
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
     asked = []
 
     def _input(prompt=""):
@@ -727,7 +738,7 @@ def test_ask_degraded_plan_reports_before_merge(emerge_stub, ok_compat, monkeypa
     out = captured.out  # -a shows plan material on stdout
     assert "plan DEGRADED despite exit code 0" in out
     assert "not executable by aimerge yet" in out
-    assert any("Proceed?" in p for p in asked)  # consent question unchanged
+    assert any("Your choice" in p for p in asked)  # the consent dialogue asked
     # the merge really ran: one call without any pretend flag
     assert any(not any(a in ("--pretend", "-p") for a in c) for c in calls())
 

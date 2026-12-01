@@ -50,6 +50,7 @@ def test_pretend_prints_verbatim_runs_once(emerge_stub, capsys, ok_compat, tmp_p
 
 def test_ask_denied_never_merges(emerge_stub, ok_compat, monkeypatch, capsys, tmp_path):
     binary, calls = emerge_stub
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)  # an operator at a terminal
     monkeypatch.setattr(builtins, "input", lambda prompt="": "n")
     rc = cli.main(["-a", "sys-apps/foo"], emerge_binary=binary, runs_dir=str(tmp_path), plan_fn=lambda a, s: None)
     assert rc == 0
@@ -118,6 +119,7 @@ def test_ask_eof_denied(emerge_stub, ok_compat, monkeypatch, tmp_path):
 
 def test_ask_confirmed_merges_without_ask_flags(emerge_stub, ok_compat, monkeypatch, tmp_path):
     binary, calls = emerge_stub
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
     monkeypatch.setattr(builtins, "input", lambda prompt="": "y")
     assert cli.main(["-a", "-N", "sys-apps/foo"], emerge_binary=binary, runs_dir=str(tmp_path), plan_fn=lambda a, s: None) == 0
     assert calls() == [["-N", "sys-apps/foo", "--pretend"], ["-N", "sys-apps/foo"]]
@@ -225,6 +227,7 @@ def test_changelog_bypasses_version_gate(emerge_stub, monkeypatch, capsys, tmp_p
 def test_verbose_cluster_keeps_v_for_emerge(emerge_stub, ok_compat, monkeypatch, tmp_path):
     binary, calls = emerge_stub
     prompts = []
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
     monkeypatch.setattr(builtins, "input", lambda prompt="": prompts.append(prompt) or "y")
     rc = cli.main(["-av", "sys-apps/x"], emerge_binary=binary, runs_dir=str(tmp_path), plan_fn=lambda a, s: None)
     assert rc == 0
@@ -960,3 +963,33 @@ def test_noninteractive_ask_with_config_protect_reads_no_stdin(emerge_stub, ok_c
     decisions = [json.loads(line) for line in audit.read_text().splitlines()]
     etc_entry = [e for e in decisions if e.get("kind") == "etc-config"]
     assert [e["decision"] for e in etc_entry] == ["apply"]
+
+
+def test_ask_without_a_terminal_does_not_read_stdin(emerge_stub, ok_compat, monkeypatch,
+                                                    tmp_path, capsys):
+    """spec: agent-loop-consent "Question-free modes request no input" (design
+    D1b). The pipe used to be able to say yes to the one-shot Proceed?; consent
+    that cannot be given is not consent, so nothing is read and nothing merges."""
+    binary, calls = emerge_stub
+    read = []
+    monkeypatch.setattr(builtins, "input", lambda prompt="": (read.append(prompt), "y")[1])
+    assert cli.main(["-a", "sys-apps/foo"], emerge_binary=binary, runs_dir=str(tmp_path),
+                    plan_fn=lambda a, s: None) == 0
+    assert read == []  # the answer that used to install the queue is not even looked at
+    assert calls() == [["sys-apps/foo", "--pretend"]]  # plan phase only
+    err = capsys.readouterr().err
+    assert "no terminal for the consent dialogue" in err and "merge not attempted" in err
+
+
+def test_ask_responsibility_without_a_terminal_still_declines(emerge_stub, ok_compat,
+                                                              monkeypatch, tmp_path, capsys):
+    """The legacy question blocked the responsibility flag all the same: dropping
+    it widens no mutation permission, the scripted path is --noninteractive."""
+    binary, calls = emerge_stub
+    read = []
+    monkeypatch.setattr(builtins, "input", lambda prompt="": (read.append(prompt), "y")[1])
+    assert cli.main(["-a", "--i-understand-the-risks", "sys-apps/foo"], emerge_binary=binary,
+                    runs_dir=str(tmp_path), plan_fn=lambda a, s: None) == 0
+    assert read == []
+    assert calls() == [["sys-apps/foo", "--pretend"]]
+    assert "--noninteractive" in capsys.readouterr().err

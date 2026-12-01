@@ -14,8 +14,13 @@ request no input")
 - [x] 1.4 Tests: `--noninteractive -a` with a `config-protect` incident never reads stdin
       (`input_fn` that raises when called), responsibility mode applies, plain noninteractive
       keeps the file, interactive path and its EOF/override rules unchanged
-- [ ] 1.5 Guard test: no `input(`/`input_fn` call reachable from a question-free run — a
+- [x] 1.5 Guard test: no `input(`/`input_fn` call reachable from a question-free run — a
       stdin-reading probe installed for the whole `-p`/`--noninteractive` CLI test set
+- [x] 1.6 Drop the one-shot `Proceed?` of `-a` without a terminal (design D1b, BREAKING): decline
+      without reading stdin with the exit code the EOF answer gave (0), explain on stderr and name
+      the flags a scripted run needs, keep the decline under the responsibility flag too so no
+      mutation permission widens; update the tests that drove the fallback through an injected
+      reply — they mean an interactive operator, so they fake the terminal instead
 
 ## 2. Overlay registration on first write (design D2, spec: overlay-patching "Overlay registry")
 
@@ -89,7 +94,9 @@ soft")
 - [ ] 7.1 README: delete the closed bullets from "Known deviations" (the section itself once the
       last one closes), fix "Output streams" for `-p`/`-a`, document the repos-conf registration,
       the patch channel and the generated-prompt writer in "Data layout", add
-      `AIMERGE_GENERATED_PROMPTS_DIR`, correct the `--changelog` exit-code row
+      `AIMERGE_GENERATED_PROMPTS_DIR`, correct the `--changelog` exit-code row, and rewrite the
+      consent sections for D1b: no `Proceed?` on a pipe, the scripted path is `--noninteractive`
+      with the responsibility flag, exit-code table wording for a declined merge
 - [ ] 7.2 `DECISIONS.md`: one entry per closed deviation with the decision taken (gate-not-question,
       register-on-write, tree-only patches, best-effort prompt write, stderr-only analysis,
       soft-failing `--changelog`)
