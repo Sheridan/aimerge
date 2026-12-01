@@ -129,5 +129,14 @@ because the wording helpers are still the single source of the file names.
   the same helpers, and tests assert that the text in the menu is the text the audit recorded.
 - **`show_digest: false` prints one extra line.** Bounded by D5 to the no-recovery-point case, where
   silence would leave the operator with no undo at all.
+- **The no-undo wording is `no file is changed`.** The design sketched
+  "nothing to undo: …"; rendered through the menu's `undo: ` prefix that reads
+  "undo: nothing to undo: …", so the wording states the fact instead of restating the
+  label. The spec's requirement — the option says there is nothing to undo — is what the
+  line delivers.
+- **The wording is stored on the run.** `run.repair` entries gained an `undo` key, which
+  is how the digest and the always-on line get their text without re-deriving it from a
+  variant that no longer exists; two tests that asserted the exact shape of a repair
+  entry were updated with it.
 - **Wording without `run_id` stays command-less.** That is intentional: the callers that genuinely do
   not know a run (library use, wording tables) must not print a command with a placeholder id.
