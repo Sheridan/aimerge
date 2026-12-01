@@ -10,6 +10,10 @@ from pathlib import Path
 
 GENERATED_DIR = "/var/lib/aimerge/prompts"
 ENV_RULES_DIR = "AIMERGE_PROMPTS_DIR"
+# where the machine-dependent prompt of a run is saved; the counterpart of
+# AIMERGE_PROMPTS_DIR, which relocates the rules that are read (spec:
+# config-prompts "Prompt layout")
+ENV_GENERATED_DIR = "AIMERGE_GENERATED_PROMPTS_DIR"
 FALLBACK_RULES_DIR = "prompts"
 INSTALL_RULES_DIR = "/usr/share/aimerge/prompts"
 
@@ -120,8 +124,16 @@ def assemble_system_prompt(rules: str, context: dict) -> str:
     )
 
 
-def write_generated(prompt: str, directory: str | Path = GENERATED_DIR, name: str = "system.json") -> Path:
-    d = Path(directory)
+def write_generated(prompt: str, directory: str | Path | None = None,
+                    name: str = "system.json") -> Path:
+    """Save the machine-dependent prompt a run used (spec: config-prompts
+    "Prompt layout"). The location is the one that constant names unless a
+    prefix or a test relocates it through ENV_GENERATED_DIR; the fixed file name
+    means a run replaces the previous prompt instead of leaving a file behind per
+    invocation. OSError is the caller's to report — writing this is never worth
+    failing a run."""
+    target = directory or os.environ.get(ENV_GENERATED_DIR) or GENERATED_DIR
+    d = Path(target)
     d.mkdir(parents=True, exist_ok=True)
     path = d / name
     path.write_text(json.dumps({"system_prompt": prompt}, ensure_ascii=False, indent=1))

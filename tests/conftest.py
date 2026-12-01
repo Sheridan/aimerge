@@ -13,6 +13,11 @@ def _isolate_config(monkeypatch, tmp_path):
     # the tier cache is host state (/var/lib/aimerge/tiers.json): unit tests must
     # never inherit real cached levels, or a live run silently changes their input
     monkeypatch.setenv("AIMERGE_TIERS_CACHE", str(tmp_path / "tiers.json"))
+    # the agent saves the prompt it sent (spec: config-prompts "Prompt layout");
+    # unit tests must not write to /var/lib, and each test gets its own copy
+    monkeypatch.setenv("AIMERGE_GENERATED_PROMPTS_DIR", str(tmp_path / "generated-prompts"))
+    from aimerge import agent as agent_mod
+    monkeypatch.setattr(agent_mod, "_GENERATED_WRITTEN", False)
 
 
 @pytest.fixture(autouse=True)

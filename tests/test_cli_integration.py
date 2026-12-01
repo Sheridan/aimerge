@@ -626,8 +626,9 @@ def test_plan_phase_llm_summary_with_endpoint(emerge_stub, ok_compat, monkeypatc
     rc = cli.main(["-p", "app-misc/foo"], str(binary), config_path=str(cfg),
                   runs_dir=str(tmp_path), plan_fn=lambda a, s: plan)
     assert rc == 0
-    out = capsys.readouterr().out
-    assert "llm summary:" in out and "watch the tier-1 rebuild" in out
+    # the digest is aimerge's own text: stderr, whatever the mode (design D5)
+    err = capsys.readouterr().err
+    assert "llm summary:" in err and "watch the tier-1 rebuild" in err
     assert len(seen) == 1 and "plan briefer" in seen[0][0]["content"]
 
 
@@ -646,9 +647,9 @@ def test_plan_digest_llm_plain_text_reply_is_dropped(emerge_stub, ok_compat, mon
                   plan_fn=lambda a, s: Plan(entries=[]),
                   agent_fn=lambda *a, **k: "should not be used", config_path=str(cfg))
     assert rc == 0
-    out = capsys.readouterr().out
-    assert "plan digest" in out
-    assert "llm summary" not in out
+    err = capsys.readouterr().err
+    assert "plan digest" in err
+    assert "llm summary" not in err
 
 
 def test_pretend_degraded_without_endpoint_deterministic_only(emerge_stub, ok_compat, monkeypatch, tmp_path, capsys):
@@ -681,9 +682,9 @@ def test_pretend_degraded_without_endpoint_deterministic_only(emerge_stub, ok_co
                   emerge_binary=binary, runs_dir=str(tmp_path),
                   agent_fn=lambda *a, **k: "must not run", config_path=str(cfg))
     assert rc == 0
-    out = capsys.readouterr().out
-    assert "plan DEGRADED despite exit code 0" in out
-    assert "emaint --fix world" in out
+    err = capsys.readouterr().err
+    assert "plan DEGRADED despite exit code 0" in err
+    assert "emaint --fix world" in err
     assert not seen_argv
 
     runs = list(tmp_path.glob("*.json"))
@@ -735,9 +736,10 @@ def test_ask_degraded_plan_reports_before_merge(emerge_stub, ok_compat, monkeypa
                   protect_fn=lambda run, plan: Protection(run_id=run.run_id))
     assert rc == 0
     captured = capsys.readouterr()
-    out = captured.out  # -a shows plan material on stdout
-    assert "plan DEGRADED despite exit code 0" in out
-    assert "not executable by aimerge yet" in out
+    assert "STUB-OUT line1" in captured.out  # stdout stays emerge's own
+    err = captured.err  # the degraded report is aimerge's own text (design D5)
+    assert "plan DEGRADED despite exit code 0" in err
+    assert "not executable by aimerge yet" in err
     assert any("Your choice" in p for p in asked)  # the consent dialogue asked
     # the merge really ran: one call without any pretend flag
     assert any(not any(a in ("--pretend", "-p") for a in c) for c in calls())
@@ -760,9 +762,9 @@ def test_pretend_clean_plan_single_llm_call_and_no_agent(emerge_stub, ok_compat,
                   agent_fn=lambda *a, **k: "no agent for a clean plan",
                   config_path=str(cfg))
     assert rc == 0
-    out = capsys.readouterr().out
-    assert "plan digest" in out and "llm summary:" in out
-    assert "DEGRADED" not in out
+    err = capsys.readouterr().err
+    assert "plan digest" in err and "llm summary:" in err
+    assert "DEGRADED" not in err
     assert _JsonDigestClient.n == 1
 
 
@@ -794,8 +796,7 @@ def test_pretend_degraded_with_endpoint_runs_readonly_agent(emerge_stub, ok_comp
     assert inc["returncode"] == 0
     assert inc["log_path"].endswith("plan-output.txt")
     assert any(f["kind"] == "world-file" for f in inc["findings"])
-    out = capsys.readouterr().out
-    assert "plan DEGRADED despite exit code 0" in out
+    assert "plan DEGRADED despite exit code 0" in capsys.readouterr().err
 
 
 def test_plan_phase_no_llm_summary_without_endpoint(emerge_stub, ok_compat, monkeypatch, tmp_path, capsys):
@@ -811,8 +812,8 @@ def test_plan_phase_no_llm_summary_without_endpoint(emerge_stub, ok_compat, monk
     rc = cli.main(["-p", "app-misc/foo"], str(binary), config_path=str(cfg),
                   runs_dir=str(tmp_path), plan_fn=lambda a, s: plan)
     assert rc == 0
-    out = capsys.readouterr().out
-    assert "plan digest:" in out and "llm summary:" not in out
+    err = capsys.readouterr().err
+    assert "plan digest:" in err and "llm summary:" not in err
 
 
 def _changelog_cfg(tmp_path, **extra):
@@ -960,7 +961,9 @@ def test_ask_pretend_records_plan_and_never_merges(emerge_stub, ok_compat, monke
     assert rc == 0
     assert calls() == [["-p", "app-misc/foo"]]  # single resolve, no merge run
     out = capsys.readouterr()
-    assert "Proceed?" not in out.err and "aimerge plan digest:" in out.out
+    assert "Proceed?" not in out.err
+    assert "STUB-OUT line1" in out.out  # emerge's own output still on stdout
+    assert "aimerge plan digest:" in out.err  # aimerge's block is stderr-only
     saved = [state.load_run(p.stem, runs_dir=runs) for p in runs.glob("*.json")]
     assert any(r.plan and r.plan[0]["cpv"] == "app-misc/foo-1.0" for r in saved)
 
@@ -1654,11 +1657,13 @@ def test_ask_interactive_consent_y_is_the_legacy_yes(emerge_stub, ok_compat,
                   input_fn=lambda prompt="": "y")
     assert rc == 0
     assert any(not any(a in ("--pretend", "-p") for a in c) for c in calls())
-    out = capsys.readouterr().out  # -a keeps run material on stdout
-    assert "recovery point contract" in out
-    assert "merge the queue as shown" in out
+    captured = capsys.readouterr()
+    assert "STUB-OUT line1" in captured.out  # only emerge's own bytes on stdout
+    err = captured.err  # the dialogue is aimerge's own text (design D5)
+    assert "recovery point contract" in err
+    assert "merge the queue as shown" in err
     # decision block separation survives in the pipe without any color codes
-    assert "── decisions" in out and "\x1b" not in out
+    assert "── decisions" in err and "\x1b" not in err
 
 
 def test_ask_interactive_consent_n_keeps_zero_code(emerge_stub, ok_compat,
@@ -1928,10 +1933,10 @@ def test_pretend_report_carries_news_digest(emerge_stub, ok_compat, monkeypatch,
                   runs_dir=str(tmp_path),
                   plan_fn=lambda a, s: Plan(entries=[PlanEntry("app-misc/foo-1.0", 5, "h")]))
     assert rc == 0
-    out = capsys.readouterr().out
-    assert "news digest: 1 unread item(s)" in out
-    assert "GLSA 202611-01" in out and "2026-11-20" in out
-    assert "eselect news read" not in out and "manually" not in out
+    err = capsys.readouterr().err
+    assert "news digest: 1 unread item(s)" in err
+    assert "GLSA 202611-01" in err and "2026-11-20" in err
+    assert "eselect news read" not in err and "manually" not in err
 
 
 def test_mutation_report_carries_llm_news_digest(emerge_stub, ok_compat, monkeypatch,
@@ -2179,3 +2184,27 @@ def test_apply_action_user_patch_is_scored_through_the_plan(tmp_path):
     spec = {"key": "k", "title": "t",
             "action": {"type": "user-patch", "cpv": "app-misc/foo-1.0", "patch_path": "/x"}}
     assert cli._variant_tiers(spec, plan) == (1,)
+
+
+# --- the stdout contract in every mode (spec: console-output "Own analysis text
+#     is stderr-only", design D5) ---
+
+
+@pytest.mark.parametrize("argv", [["-p", "app-misc/foo"], ["-a", "app-misc/foo"]])
+def test_plan_phase_leaves_nothing_of_its_own_on_stdout(emerge_stub, ok_compat, monkeypatch,
+                                                        tmp_path, capsys, argv):
+    """Whether the run pretends or asks, a redirected stdout carries emerge's
+    stdout and nothing else: the digest, the triage report, the news digest and
+    the consent dialogue are aimerge's own text and go to stderr."""
+    binary, calls = emerge_stub
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)  # an operator in front of -a
+    monkeypatch.setattr(builtins, "input", lambda prompt="": "y")
+    rc = cli.main(argv, emerge_binary=binary, runs_dir=str(tmp_path),
+                  plan_fn=lambda a, s: Plan(entries=[PlanEntry("app-misc/foo-1.0", 5, "h")]))
+    assert rc == 0
+    captured = capsys.readouterr()
+    # emerge's stdout, byte for byte and nothing else (the -a run shows it twice:
+    # once for the plan phase, once for the merge)
+    assert set(captured.out.splitlines()) == {"STUB-OUT line1"}
+    for own_line in ("plan digest", "aimerge:"):
+        assert own_line in captured.err

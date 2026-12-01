@@ -14,10 +14,15 @@ from aimerge.prompts import (
     PLAIN_TEXT_DIRECTIVE,
     assemble_system_prompt,
     load_rules,
+    write_generated,
 )
 from aimerge.sandbox import Sandbox
 
 MAX_ROUNDS = 8
+# The prompt this process sent is saved once (design D4): a tool loop rebuilds it
+# on every round, and the file is the operator's copy of "what was followed", not
+# a log of every request.
+_GENERATED_WRITTEN = False
 MAX_TOOL_CALLS = 14
 MAX_TOOL_RESULT_CHARS = 4000
 ASK_MAX_OPTIONS = 6
@@ -478,6 +483,21 @@ def typed_variants(incident: dict, *, arch: str | None = None,
     return out
 
 
+def _save_generated_prompt(prompt: str) -> None:
+    """Save the prompt this process sends, once (design D4; spec: config-prompts
+    "Prompt layout"). Best effort by contract: the directory belongs to the host,
+    the run belongs to the operator, so an unwritable location is one warning and
+    the run continues with the very prompt it was going to send."""
+    global _GENERATED_WRITTEN
+    if _GENERATED_WRITTEN:
+        return
+    _GENERATED_WRITTEN = True
+    try:
+        write_generated(prompt)
+    except OSError as exc:
+        print(ui.warn(f"generated prompt not saved: {exc}"), file=sys.stderr)
+
+
 class IncidentAgent:
     def __init__(
         self,
@@ -660,6 +680,7 @@ class IncidentAgent:
             + " "
             + (ASK_DIRECTIVE_INTERACTIVE if interactive else ASK_DIRECTIVE_QUIET)
         )
+        _save_generated_prompt(system)
         user = injection.wrap_untrusted(json.dumps(incident, ensure_ascii=False), source="incident")
         variant_note = ""
         if interactive:

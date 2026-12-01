@@ -73,12 +73,12 @@ ladder")
 ## 5. Plan-phase block on stderr in every mode (design D5, spec: console-output "Own analysis text
 is stderr-only")
 
-- [ ] 5.1 `plan_stream` is `sys.stderr` unconditionally (`cli.py:936-938`); the emerge child's
+- [x] 5.1 `plan_stream` is `sys.stderr` unconditionally (`cli.py:936-938`); the emerge child's
       stdout forwarding is untouched, so `-p` keeps the merge plan on stdout
-- [ ] 5.2 Replace the comment that blames run-reporting with an anchor to the new requirement;
+- [x] 5.2 Replace the comment that blames run-reporting with an anchor to the new requirement;
       check the repair-loop and plan-queue call sites (`cli.py:969`, `cli.py:1219`) for the same
       assumption
-- [ ] 5.3 Repoint the CLI tests and `LIVE_CHECKS.md` expectations that read the triage report,
+- [x] 5.3 Repoint the CLI tests and `LIVE_CHECKS.md` expectations that read the triage report,
       enrichment or tier summary from stdout, and add a test that stdout under `-p` and under `-a`
       contains only emerge stdout lines
 

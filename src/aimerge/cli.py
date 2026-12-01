@@ -1025,10 +1025,13 @@ def main(
     plan_args = drop_flags(list(emerge_args), ASK_FLAGS)
     if not pretend:
         plan_args.append("--pretend")
-    # On the plain mutation path stdout must stay a byte-for-byte merge
-    # passthrough, so all plan-phase output mirrors to stderr (D3);
-    # -p/-a keep it on stdout as run-reporting normalizes.
+    # Where emerge's own bytes go: stdout in -p/-a (there the plan is what the
+    # operator asked for), stderr in a mutating run, whose stdout stays a
+    # byte-for-byte merge passthrough (D3). What aimerge writes itself never
+    # follows that choice: `own_stream` is stderr in every mode (spec:
+    # console-output "Own analysis text is stderr-only").
     plan_stream = sys.stdout if (pretend or ask) else sys.stderr
+    own_stream = sys.stderr
     rc, output = run_emerge_capturing(
         plan_args, emerge_binary=emerge_binary, stdout_stream=plan_stream
     )
@@ -1117,7 +1120,7 @@ def main(
         plan_options = {"fallback": plan_fn, "context": tier_context,
                         "budget": tier_budget,
                         # the boundary question belongs to an interactive run only
-                        "ask": (_budget_question(plan_stream, input_fn) if interactive
+                        "ask": (_budget_question(own_stream, input_fn) if interactive
                                 else None),
                         "language": cfg.resolved_language(),
                         "concurrency": cfg.tier_concurrency,
@@ -1160,10 +1163,10 @@ def main(
             def summarize(messages, _c=_llm):
                 return _c.chat(messages)
 
-        print(plan_digest(plan, stream=plan_stream, summarize=summarize,
+        print(plan_digest(plan, stream=own_stream, summarize=summarize,
                           severity_slice=severity_slice,
                           language=cfg.resolved_language(),
-                          answers_path=answers_path), file=plan_stream)
+                          answers_path=answers_path), file=own_stream)
         if is_mass_update(emerge_args, plan):
             for line in doctor_report(plan, stream=sys.stderr):
                 print(line, file=sys.stderr)
@@ -1176,8 +1179,8 @@ def main(
         # any question, protection or merge (spec: plan-triage); `world` keeps
         # report and consent menu in agreement about what is executable
         for line in triage.render_report(verdict, artifact_path, for_pretend=pretend,
-                                         world=world_atoms, stream=plan_stream):
-            print(line, file=plan_stream)
+                                         world=world_atoms, stream=own_stream):
+            print(line, file=own_stream)
 
     if cfg is not None:
         # unread GLSA/news: aimerge reads them itself and prints a digest —
@@ -1196,7 +1199,7 @@ def main(
                         unread, summarize=news_summarize,
                         plan_atoms=[e.get("cpv", "") for e in (run.plan or [])],
                         language=cfg.resolved_language()):
-                    print(line, file=plan_stream)
+                    print(line, file=own_stream)
         except Exception as exc:  # a broken eselect must not break the run
             print(ui.warn(f"news digest skipped: {exc}"), file=sys.stderr)
 
@@ -1353,11 +1356,11 @@ def main(
                 manual=manual,
                 mode=asdict(mode),
                 audit_path=audit_path or gate_mod.AUDIT_PATH,
-                echo=lambda s: print(s, file=plan_stream),
+                echo=lambda s: print(s, file=own_stream),
                 input_fn=input_fn,
                 analyze=consent_analyze,
                 execute=_consent_execute,
-                stream=plan_stream,
+                stream=own_stream,
             )
             status = decision["status"]
             if status == "applied":

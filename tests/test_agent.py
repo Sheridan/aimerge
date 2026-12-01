@@ -841,3 +841,58 @@ def test_no_tree_means_the_patch_level_is_not_offered():
     keys = {v["key"] for v in typed_variants(
         {"class": "compile", "cpv": "app-misc/foo-1.0", "argv": ["app-misc/foo"]})}
     assert "user-patch-fix" not in keys and "overlay-copy-fix" in keys
+
+
+# --- the generated prompt is saved for inspection (design D4) ---
+
+
+def test_the_prompt_a_run_used_is_saved(tmp_path, jail):
+    """spec: config-prompts "Prompt layout" — what the agent followed has to be
+    readable afterwards, not only inside the request."""
+    sb, log = jail
+    client = ScriptedClient([])
+    agent = IncidentAgent(client, sb, rules="R", max_rounds=2)
+    agent.propose(incident(log))
+    gen = tmp_path / "generated-prompts"
+    assert [p.name for p in gen.iterdir()] == ["system.json"]
+    saved = json.loads((gen / "system.json").read_text())["system_prompt"]
+    assert saved == client.messages[0]["content"]  # the prompt that was sent
+    assert "Incident class: compile" in saved
+
+
+def test_a_later_run_replaces_the_saved_prompt(tmp_path, jail, monkeypatch):
+    from aimerge import agent as agent_mod
+
+    sb, log = jail
+    client = ScriptedClient([])
+    IncidentAgent(client, sb, rules="FIRST", max_rounds=2).propose(incident(log))
+    IncidentAgent(client, sb, rules="FIRST", max_rounds=2).propose(incident(log))
+    gen = tmp_path / "generated-prompts"
+    assert [p.name for p in gen.iterdir()] == ["system.json"]  # one file, not one per request
+    saved = json.loads((gen / "system.json").read_text())["system_prompt"]
+    assert "FIRST" in saved
+    monkeypatch.setattr(agent_mod, "_GENERATED_WRITTEN", False)  # the next process
+    IncidentAgent(client, sb, rules="SECOND", max_rounds=2).propose(incident(log))
+    assert [p.name for p in gen.iterdir()] == ["system.json"]
+    saved = json.loads((gen / "system.json").read_text())["system_prompt"]
+    assert "SECOND" in saved and "FIRST" not in saved
+
+
+def test_an_unwritable_generated_directory_only_warns(tmp_path, jail, capsys):
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    blocked.chmod(0o500)
+    os.environ["AIMERGE_GENERATED_PROMPTS_DIR"] = str(blocked / "gen")
+    sb, log = jail
+    client = ScriptedClient([])
+    agent = IncidentAgent(client, sb, rules="R", max_rounds=2)
+    try:
+        result = agent.propose(incident(log))  # the run goes on with the same prompt
+        agent.propose(incident(log))
+    finally:
+        blocked.chmod(0o700)
+    assert "PROPOSAL" in result.proposal
+    err = capsys.readouterr().err
+    assert err.count("generated prompt not saved") == 1  # one warning for the run
