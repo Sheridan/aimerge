@@ -386,7 +386,8 @@ def _undo_wording(action: dict, *, run_id: str,
         path = action["path"]
         return f"restore the kept copy {path}.pre-aimerge over {path}"
     # rendered as `undo: <text>`: an option that changes nothing says so plainly
-    # instead of naming a command (spec: repair-actions "Nothing to undo says so")
+    # instead of naming a command (spec: repair-actions "Undo wording names a way
+    # to undo", scenario "Nothing to undo says so")
     return "no file is changed"
 
 
@@ -557,7 +558,13 @@ def _incident_flow(
                                   f"{res.get('reason')} ({res.get('path')})"),
                           file=sys.stderr)
                 return
-            run.repair.append({"attempt": len(run.repair) + 1, "variant": spec["key"]})
+            run.repair.append({"attempt": len(run.repair) + 1, "variant": spec["key"],
+                               # the wording survives the run: the digest repeats it,
+                               # and after a success the recovery point that would have
+                               # undone this is deleted with the run
+                               "undo": _undo_wording(spec["action"], run_id=run.run_id,
+                                                     patches_dir=patches_dir,
+                                                     etc_dir=etc_dir)})
             print(ui.ok(f"applied repair variant [{spec['key']}], retrying emerge"), file=sys.stderr)
 
         return _go
@@ -914,6 +921,16 @@ def _post_run_digest(run, output, config_path, runs_dir, verbose: bool = False) 
         cfg = Config()
     if cfg.show_digest:
         print(digest.post_run_digest(run, output), file=sys.stderr)
+    else:
+        # the one digest line an operator needs when there is no recovery point to
+        # restore instead: the run changed a config channel and nothing else can
+        # take the change back (spec: run-reporting "Post-run digest")
+        prot = getattr(run, "protection", None) or {}
+        if not (prot.get("snapshot") or prot.get("archive")):
+            applied = getattr(run, "repair", None) or []
+            for wording in dict.fromkeys(r["undo"] for r in applied
+                                         if not r.get("rejected") and r.get("undo")):
+                print(ui.info(f"undo: {wording}"), file=sys.stderr)
     if cfg.changelog_digest and run.plan:
         # automatic changelog digest after a successful run (spec: run-reporting);
         # source or LLM failures must not touch the run's exit code

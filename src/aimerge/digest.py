@@ -47,4 +47,12 @@ def post_run_digest(run, emerge_output: str) -> str:
     answers = getattr(run, "tier_answers", None)
     if answers:
         lines.append(f"  risk-level justifications: {answers}")
+    # what the loop applied and how each of it is undone (spec: run-reporting
+    # "Post-run digest"): the moment the operator needs the undo is after the run,
+    # when the recovery point may already be deleted with the success
+    repairs = [r for r in (getattr(run, "repair", None) or []) if not r.get("rejected")]
+    if repairs:
+        lines.append("  repairs applied: " + ", ".join(r.get("variant", "?") for r in repairs))
+        for wording in dict.fromkeys(r["undo"] for r in repairs if r.get("undo")):
+            lines.append(f"  undo: {wording}")
     return "\n".join(lines)

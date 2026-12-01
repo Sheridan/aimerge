@@ -63,3 +63,35 @@ def test_post_run_digest_content():
     assert "agent proposed: add =dev-libs/bar-2.0" in text
     assert "recovery point created" in text
     assert "incident compile" in text
+
+
+# --- the applied repairs and their undo (spec: run-reporting "Post-run digest") ---
+
+
+def _run_with_repairs(*entries):
+    from aimerge.flags import Mode
+    run = state.new_run(["app-misc/foo"], Mode())
+    run.repair = [dict(e, attempt=i + 1) for i, e in enumerate(entries)]
+    return run
+
+
+def test_the_digest_lists_repairs_and_repeats_their_undo_once():
+    edit = "remove the run's lines … remove_by_run('run7')"
+    patch = "remove the patches this run wrote … remove_patches_by_run('run7')"
+    run = _run_with_repairs(
+        {"variant": "package-unmask", "undo": edit},
+        {"variant": "package-unmask", "undo": edit},      # same channel, same command
+        {"variant": "user-patch-fix", "undo": patch},
+        {"variant": "retry", "rejected": True},           # refused: nothing was applied
+    )
+    text = post_run_digest(run, MERGE_OUT)
+    assert "repairs applied: package-unmask, package-unmask, user-patch-fix" in text
+    assert text.count(f"undo: {edit}") == 1
+    assert text.count(f"undo: {patch}") == 1
+    assert "retry" not in text.split("repairs applied")[1].split("undo:")[0]
+
+
+def test_a_run_without_repairs_names_no_undo():
+    run = _run_with_repairs()
+    assert "repairs applied" not in post_run_digest(run, MERGE_OUT)
+    assert "undo:" not in post_run_digest(run, MERGE_OUT)

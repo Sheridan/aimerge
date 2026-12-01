@@ -1285,7 +1285,9 @@ def test_repair_matrix_responsibility_applies_retry(repair_stub, ok_compat, monk
     assert rc == 0  # the retry fixed it: the run finished successfully
     assert "applied repair variant [retry]" in err and "autonomy matrix:" in err
     assert _run_states(tmp_path)[0]["repair"] == [
-        {"attempt": 1, "variant": "retry", "retry_rc": 0}]
+        # the report carries the undo of what the loop applied (spec: run-reporting
+        # "Post-run digest"); a retry changes nothing, and the wording says so
+        {"attempt": 1, "variant": "retry", "undo": "no file is changed", "retry_rc": 0}]
     assert len(calls()) == 3  # pretend + failed merge + retry
 
 
@@ -1358,7 +1360,9 @@ def test_repair_interactive_gate_applies_choice(repair_stub, ok_compat, monkeypa
     assert rc == 0
     assert "applied repair variant [retry]" in err
     assert _run_states(tmp_path)[0]["repair"] == [
-        {"attempt": 1, "variant": "retry", "retry_rc": 0}]
+        # the report carries the undo of what the loop applied (spec: run-reporting
+        # "Post-run digest"); a retry changes nothing, and the wording says so
+        {"attempt": 1, "variant": "retry", "undo": "no file is changed", "retry_rc": 0}]
 
 
 def test_repair_interactive_refusal_keeps_exit_code(repair_stub, ok_compat, monkeypatch,
@@ -2327,3 +2331,44 @@ def test_a_matrix_apply_records_the_undo_it_would_have_shown(tmp_path):
     assert applied["key"] == "user-patch-fix"
     line = json.loads(audit.read_text().splitlines()[-1])
     assert line["decision"] == "apply" and "remove_patches_by_run('run43')" in line["undo"]
+
+
+def _repair_run(run_id="run9", *, protection=None, undo="remove the patches this run wrote "
+                                                           "… remove_patches_by_run('run9')"):
+    run = state.RunState(run_id=run_id, argv=["app-misc/foo"])
+    run.protection = protection
+    run.repair = [{"attempt": 1, "variant": "user-patch-fix", "undo": undo}]
+    return run
+
+
+def test_the_undo_survives_a_run_that_had_no_recovery_point(tmp_path, capsys):
+    """spec: run-reporting "Post-run digest" — a `rest`-tier run takes no point at
+    all, so the undo has to outlive the menu even with the digest option off."""
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"show_digest": False}))
+    cli._post_run_digest(_repair_run(), "", str(cfg), str(tmp_path))
+    err = capsys.readouterr().err
+    assert "undo: remove the patches this run wrote" in err
+    assert "run digest" not in err  # nothing else of the digest appears
+
+
+def test_a_run_with_a_recovery_point_keeps_the_undo_in_the_digest(tmp_path, capsys):
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"show_digest": False}))
+    run = _repair_run(protection={"snapshot": "/.snapshots/aimerge/run9", "archive": None})
+    cli._post_run_digest(run, "", str(cfg), str(tmp_path))
+    # --rollback restores the point; the run does not lecture about the second way
+    assert "undo" not in capsys.readouterr().err
+
+    cfg.write_text(json.dumps({"show_digest": True}))
+    cli._post_run_digest(run, "", str(cfg), str(tmp_path))
+    err = capsys.readouterr().err
+    assert "run digest" in err and "repairs applied: user-patch-fix" in err
+    assert "undo: remove the patches this run wrote" in err
+
+
+def test_a_run_that_applied_nothing_promises_no_undo(tmp_path, capsys):
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"show_digest": False}))
+    cli._post_run_digest(state.RunState(run_id="run10", argv=[]), "", str(cfg), str(tmp_path))
+    assert "undo" not in capsys.readouterr().err
