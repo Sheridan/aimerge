@@ -131,3 +131,81 @@ def test_remove_package(tmp_path, fake_ebuild_cmd):
     assert not (root / "cat" / "pkg" / "pkg-1.0.ebuild").exists()
     assert overlay.load_registry(root) == {}
     assert overlay.remove_package("cat/pkg-1.0", repo_root=root) is False
+
+
+# --- registration on the first write (spec: overlay-patching "Overlay registry") ---
+
+
+def test_first_copy_registers_the_repository(tmp_path, fake_ebuild_cmd):
+    """spec: overlay-patching "Overlay registry" — an overlay nobody registered
+    holds ebuilds portage never resolves, so the copy is what registers it."""
+    src = fake_ebuild(tmp_path)
+    root = tmp_path / "overlay"
+    conf = tmp_path / "repos.conf"
+    entry = overlay.add_package("cat/pkg-1.0", repo_root=root, source_dir=src, reason="r",
+                                ebuild_cmd=fake_ebuild_cmd, repos_conf_dir=conf)
+    assert entry["registered"] is True
+    text = (conf / "aimerge.conf").read_text()
+    assert "[aimerge]" in text
+    assert f"location = {root}\n" in text
+    assert "priority = 99\n" in text  # above the main tree, whose priority is the default
+    assert (root / "profiles" / "repo_name").read_text() == "aimerge\n"
+    assert "masters = gentoo" in (root / "metadata" / "layout.conf").read_text()
+
+
+def test_second_copy_does_not_duplicate_the_registration(tmp_path, fake_ebuild_cmd):
+    src = fake_ebuild(tmp_path)
+    root = tmp_path / "overlay"
+    conf = tmp_path / "repos.conf"
+    overlay.add_package("cat/pkg-1.0", repo_root=root, source_dir=src, reason="r",
+                        ebuild_cmd=fake_ebuild_cmd, repos_conf_dir=conf)
+    first = (conf / "aimerge.conf").read_text()
+    overlay.add_package("cat/pkg-1.0", repo_root=root, source_dir=src, reason="r again",
+                        ebuild_cmd=fake_ebuild_cmd, repos_conf_dir=conf)
+    assert (conf / "aimerge.conf").read_text() == first
+    assert list(overlay.load_registry(root)) == ["cat/pkg-1.0"]
+
+
+def test_an_operator_written_conf_is_left_alone(tmp_path, fake_ebuild_cmd):
+    src = fake_ebuild(tmp_path)
+    root = tmp_path / "overlay"
+    conf = tmp_path / "repos.conf"
+    conf.mkdir()
+    hand = "[aimerge]\nlocation = /srv/hand-made\npriority = 50\n"
+    (conf / "aimerge.conf").write_text(hand)
+    assert overlay.add_package("cat/pkg-1.0", repo_root=root, source_dir=src, reason="r",
+                               ebuild_cmd=fake_ebuild_cmd, repos_conf_dir=conf)["registered"] is True
+    assert (conf / "aimerge.conf").read_text() == hand
+
+
+def test_unwritable_registration_warns_and_marks_the_entry(tmp_path, fake_ebuild_cmd, capsys):
+    import os
+
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    src = fake_ebuild(tmp_path)
+    root = tmp_path / "overlay"
+    conf = tmp_path / "repos.conf"
+    conf.mkdir()
+    conf.chmod(0o500)  # readable, not writable
+    try:
+        entry = overlay.add_package("cat/pkg-1.0", repo_root=root, source_dir=src, reason="r",
+                                    ebuild_cmd=fake_ebuild_cmd, repos_conf_dir=conf)
+    finally:
+        conf.chmod(0o700)
+    err = capsys.readouterr().err
+    assert entry["registered"] is False
+    assert "overlay not registered" in err and str(conf / "aimerge.conf") in err
+    # the copy itself survives: it is the artifact, the registration is fixable
+    assert (root / "cat" / "pkg" / "pkg-1.0.ebuild").exists()
+
+
+def test_registration_is_opt_in_for_sandboxed_roots(tmp_path, fake_ebuild_cmd):
+    """tests and prefix installs pass no repos_conf_dir: nothing is created
+    outside the overlay root."""
+    src = fake_ebuild(tmp_path)
+    root = tmp_path / "overlay"
+    entry = overlay.add_package("cat/pkg-1.0", repo_root=root, source_dir=src, reason="r",
+                                ebuild_cmd=fake_ebuild_cmd)
+    assert "registered" not in entry
+    assert not (root / "profiles").exists()

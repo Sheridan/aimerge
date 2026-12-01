@@ -24,13 +24,13 @@ request no input")
 
 ## 2. Overlay registration on first write (design D2, spec: overlay-patching "Overlay registry")
 
-- [ ] 2.1 `overlay.add_package(..., repos_conf_dir: str | Path | None = REPOS_CONF)` calls
+- [x] 2.1 `overlay.add_package(..., repos_conf_dir: str | Path | None = REPOS_CONF)` calls
       `ensure_layout(repo_root, repos_conf_dir)` before copying; `None` skips it
-- [ ] 2.2 Registration failure (`OSError`) is one stderr warning naming the file plus
+- [x] 2.2 Registration failure (`OSError`) is one stderr warning naming the file plus
       `"registered": false` in the registry entry; the copy still happens
-- [ ] 2.3 `cli._apply_action` passes the real `REPOS_CONF` in production and the sandboxed
+- [x] 2.3 `cli._apply_action` passes the real `REPOS_CONF` in production and the sandboxed
       directory in tests; the ebuild's `pkg_postinst` still writes nothing under `/etc`
-- [ ] 2.4 Tests: first copy creates `profiles/repo_name`, `metadata/layout.conf` and
+- [x] 2.4 Tests: first copy creates `profiles/repo_name`, `metadata/layout.conf` and
       `repos.conf/aimerge.conf` with the overlay location and priority above the main tree; a
       second copy adds no duplicate entry; a pre-existing operator file is untouched; unwritable
       repos-conf warns and marks the entry

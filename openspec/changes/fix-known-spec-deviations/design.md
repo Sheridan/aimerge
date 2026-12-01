@@ -95,10 +95,13 @@ responsibility flag.
 
 ### D2 — registration belongs to the write, not to the package
 
-`overlay.add_package` gains `repos_conf_dir: str | Path | None = REPOS_CONF` and calls
+`overlay.add_package` gains `repos_conf_dir: str | Path | None = None` and calls
 `ensure_layout(repo_root, repos_conf_dir)` before copying. Idempotency comes from
 `ensure_layout` skipping an existing `<name>.conf`, so a second copy and an operator-written file
-are both left alone. `None` disables registration for unit tests and sandboxes. When writing the
+are both left alone. The library default is `None` — a function that writes into a temporary
+overlay must not touch `/etc` on the side — so the switch is made at the one runtime caller:
+`cli._apply_action` defaults `overlay_repos_conf` to `overlay.REPOS_CONF` and a test or a prefix
+install passes `None`. When writing the
 registration fails (`OSError`), the copy still proceeds, stderr warns that portage cannot see the
 overlay and names the file, and the registry entry records `"registered": false`. Registration is
 done at runtime only: the ebuild never touches `/etc`.

@@ -6,8 +6,11 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
+
+from aimerge import ui
 
 OVERLAY_ROOT = "/var/lib/aimerge/overlay"
 REPOS_CONF = "/etc/portage/repos.conf"
@@ -96,9 +99,28 @@ def add_package(
     reason: str,
     journal_id: str = "",
     ebuild_cmd: list[str] | None = None,
+    repos_conf_dir: str | Path | None = None,
 ) -> dict:
     """Copy an ebuild from the source tree into the overlay, regenerate the
-    Manifest via `ebuild ... manifest`, register the entry."""
+    Manifest via `ebuild ... manifest`, register the entry.
+
+    `repos_conf_dir` is the directory of portage's repository configuration
+    (`REPOS_CONF` in a real run, None in tests and sandboxes): the first write
+    into the overlay is what makes it a repository portage reads, so the layout
+    and the registration are created before any ebuild lands in it (spec:
+    overlay-patching "Overlay registry", design D2). A registration that cannot
+    be written is recorded in the entry and warned about — the copied ebuild is
+    the artifact an operator needs, and the file is one they can write by hand."""
+    registered: bool | None = None
+    if repos_conf_dir is not None:
+        try:
+            ensure_layout(repo_root, repos_conf_dir)
+            registered = True
+        except OSError as exc:
+            registered = False
+            print(ui.warn(f"overlay not registered in "
+                          f"{Path(repos_conf_dir) / f'{REPO_NAME}.conf'}: {exc} — portage will not "
+                          f"see {repo_root} until that file exists"), file=sys.stderr)
     cat, pn, pv = _split_cpv(cpv)
     source = Path(source_dir)
     ebuild = source / f"{pn}-{pv}.ebuild"
@@ -131,6 +153,9 @@ def add_package(
         "journal_id": journal_id,
         "ts": time.time(),
     }
+    if registered is not None:
+        # False names the file an operator has to write by hand (design D2)
+        entry["registered"] = registered
     registry = load_registry(repo_root)
     registry[cpv] = entry
     _registry_path(Path(repo_root)).write_text(json.dumps(registry, indent=2, ensure_ascii=False))

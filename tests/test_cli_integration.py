@@ -2039,3 +2039,68 @@ def test_verbose_shows_reasoning_of_post_run_clients(emerge_stub, ok_compat, mon
     assert rc == 0
     err2 = capsys.readouterr().err
     assert "[reasoning]" not in err2 and "changelog digest" in err2
+
+
+# --- the interpreter registers the overlay it writes into (design D2) ---
+
+
+def _fake_portage(monkeypatch, tree):
+    import types
+
+    mod = types.ModuleType("portage")
+    mod.settings = {"PORTDIR": str(tree)}
+    monkeypatch.setitem(sys.modules, "portage", mod)
+
+
+def test_apply_action_overlay_copy_registers_the_overlay(tmp_path, monkeypatch, capsys):
+    """spec: overlay-patching "Overlay registry" — copying an ebuild is what
+    makes the overlay a repository portage reads; an unregistered location is a
+    fix that never takes effect."""
+    from aimerge import overlay as overlay_mod
+
+    tree = tmp_path / "portage-tree"
+    (tree / "cat" / "pkg").mkdir(parents=True)
+    (tree / "cat" / "pkg" / "pkg-1.0.ebuild").write_text("EAPI=8\n")
+    _fake_portage(monkeypatch, tree)
+    conf = tmp_path / "repos.conf"
+    run = type("R", (), {"run_id": "r-1"})()
+    res = cli._apply_action({"type": "overlay-copy", "cpv": "cat/pkg-1.0"}, run=run,
+                            overlay_root=str(tmp_path / "ov"), overlay_repos_conf=str(conf))
+    assert res["status"] == "applied"
+    text = (conf / "aimerge.conf").read_text()
+    assert "[aimerge]" in text and f"location = {tmp_path / 'ov'}" in text
+    entry = overlay_mod.load_registry(tmp_path / "ov")["cat/pkg-1.0"]
+    assert entry["registered"] is True and entry["journal_id"] == "r-1"
+
+
+def test_apply_action_overlay_copy_registration_failure_is_not_fatal(tmp_path, monkeypatch,
+                                                                    capsys):
+    from aimerge import overlay as overlay_mod
+
+    tree = tmp_path / "portage-tree"
+    (tree / "cat" / "pkg").mkdir(parents=True)
+    (tree / "cat" / "pkg" / "pkg-1.0.ebuild").write_text("EAPI=8\n")
+    _fake_portage(monkeypatch, tree)
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    conf = tmp_path / "repos.conf"
+    conf.mkdir()
+    conf.chmod(0o500)  # the registration file cannot be written
+    run = type("R", (), {"run_id": "r-2"})()
+    res = cli._apply_action({"type": "overlay-copy", "cpv": "cat/pkg-1.0"}, run=run,
+                            overlay_root=str(tmp_path / "ov"), overlay_repos_conf=str(conf))
+    assert res["status"] == "applied"  # the copy survives an unregistered repository
+    assert overlay_mod.load_registry(tmp_path / "ov")["cat/pkg-1.0"]["registered"] is False
+    conf.chmod(0o700)
+    assert "overlay not registered" in capsys.readouterr().err
+
+
+def test_apply_action_defaults_to_the_production_repos_conf():
+    """A real run registers without the caller remembering: the sandbox switch is
+    opt-out, not opt-in."""
+    import inspect
+
+    from aimerge import overlay as overlay_mod
+
+    default = inspect.signature(cli._apply_action).parameters["overlay_repos_conf"].default
+    assert default == overlay_mod.REPOS_CONF

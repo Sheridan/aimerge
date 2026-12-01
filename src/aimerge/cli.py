@@ -363,6 +363,7 @@ def _variant_tiers(spec: dict, plan) -> tuple:
 
 
 def _apply_action(action: dict, *, run, etc_dir: str = "/etc/portage", overlay_root=None,
+                  overlay_repos_conf: str | None = overlay_mod.REPOS_CONF,
                   emerge_binary: str | None = None, world_file: str | None = None,
                   etc_apply=None) -> dict:
     """Whitelist interpreter — the only code mutating the system in the repair
@@ -429,6 +430,10 @@ def _apply_action(action: dict, *, run, etc_dir: str = "/etc/portage", overlay_r
         kwargs = {"reason": "aimerge repair copy", "journal_id": run.run_id}
         if overlay_root:
             kwargs["repo_root"] = overlay_root
+        if overlay_repos_conf is not None:
+            # the first copy is what registers the repository: an unregistered
+            # overlay holds ebuilds portage never resolves (design D2)
+            kwargs["repos_conf_dir"] = overlay_repos_conf
         overlay_mod.add_package(cpv, source_dir=src, **kwargs)
         return {"status": "applied"}
     raise ValueError(f"unknown repair action {t!r}")  # fail-closed, never executed
@@ -442,6 +447,7 @@ def _incident_flow(
     audit_path,
     etc_dir: str = "/etc/portage",
     overlay_root=None,
+    overlay_repos_conf: str | None = overlay_mod.REPOS_CONF,
     gate_fn=None,
     confirm_fn=confirm,
     input_fn=None,
@@ -470,7 +476,8 @@ def _incident_flow(
     def bound(spec):
         def _go():
             res = _apply_action(spec["action"], run=run, etc_dir=etc_dir,
-                                overlay_root=overlay_root, emerge_binary=emerge_binary)
+                                overlay_root=overlay_root, emerge_binary=emerge_binary,
+                                overlay_repos_conf=overlay_repos_conf)
             if res.get("status") == "rejected":
                 # TOCTOU (D2): the slot validator refused at apply time — the
                 # warning was printed, nothing mutated, no cycle counted. A
