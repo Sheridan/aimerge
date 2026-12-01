@@ -2,198 +2,198 @@
 
 ## Purpose
 
-Определяет, как aimerge делает видимой текущую деятельность приложения: какие строки
-активности печатаются по умолчанию, что добавляет `-v`/`--verbose`, и как эти строки
-совместимы с потоками emerge, console-output и требованиями к секретам.
+Defines how aimerge makes the application's current activity visible: which activity lines
+are printed by default, what `-v`/`--verbose` adds, and how these lines are compatible with
+emerge streams, console-output and the secret requirements.
 
 ## Requirements
 
-### Requirement: Анонс значимых действий по умолчанию
+### Requirement: Announcement of significant actions by default
 
-Перед каждым значимым действием aimerge SHALL писать в stderr одну строку с префиксом
-`aimerge: `, описывающую, что происходит: запуск внешней команды с полным argv; обращение
-к LLM (модель, число сообщений, наличие tools); tool-call agent-петли с аргументами;
-web-запрос с URL. Строки активности SHALL не трогать stdout и коды выхода.
+Before each significant action aimerge SHALL write one line to stderr with the prefix
+`aimerge: ` describing what is happening: launching an external command with the full argv;
+a call to the LLM (model, number of messages, presence of tools); agent-loop tool-calls
+with arguments; a web request with URL. Activity lines SHALL not touch stdout or exit codes.
 
-#### Scenario: Живой прогон виден
+#### Scenario: Live run is visible
 
-- **WHEN** выполнено `aimerge -a app-editors/vim` без `-v` с настроенным endpoint
-- **THEN** в stderr видны строки о запуске emerge с argv и об отправке запроса к LLM до того, как появился его результат
+- **WHEN** `aimerge -a app-editors/vim` is run without `-v` with a configured endpoint
+- **THEN** stderr shows lines about launching emerge with argv and about sending the request to the LLM before its result appeared
 
-#### Scenario: Tool-call виден
+#### Scenario: Tool-call is visible
 
-- **WHEN** в разборе агента модель вызывает `pretend_emerge` или `grep_log`
-- **THEN** до исполнения инструмента в stderr напечатана строка с его именем и аргументами
+- **WHEN** during agent analysis the model invokes `pretend_emerge` or `grep_log`
+- **THEN** before the tool executes, a line with its name and arguments is printed to stderr
 
-#### Scenario: stdout не затронут
+#### Scenario: stdout is unaffected
 
-- **WHEN** обычный merge-прогон с активностью выводит stdout в файл
-- **THEN** в файле только вывод emerge без изменений, все строки активности — в stderr
+- **WHEN** a regular merge run with activity writes its stdout to a file
+- **THEN** the file contains only emerge's output unchanged, all activity lines are in stderr
 
-#### Scenario: Тихие режимы не молчат
+#### Scenario: Quiet modes are not silent
 
-- **WHEN** прогон выполнен в режиме `--pretend` или `--noninteractive`
-- **THEN** строки активности печатаются в stderr как обычно
+- **WHEN** the run is executed in `--pretend` or `--noninteractive` mode
+- **THEN** activity lines are printed to stderr as usual
 
-### Requirement: Детальные логи при -v
+### Requirement: Detailed logs with -v
 
-При `-v`/`--verbose` (включая кластеры коротких опций) aimerge SHALL дополнительно печатать
-в stderr тело каждого запроса к эндпоинту человекочитаемым блоком (см. «Человекочитаемый дамп
-запроса»), а не сериализованным JSON, и длительность вызова. Блок SHALL печататься до
-результата вызова, каждое усечение — отмечаться плашкой с исходным размером (отдельный кап
-поля и кап блока). Флаг SHALL передаваться emerge без изменений. Без `-v` тело запроса SHALL
-не печататься вовсе.
+With `-v`/`--verbose` (including short-option clusters) aimerge SHALL additionally print to stderr
+the body of each request to the endpoint as a human-readable block (see "Human-readable request
+dump") rather than serialized JSON, with the call duration. The block SHALL be printed before the
+call result, each truncation marked with a badge stating the original size (a per-field cap and a
+whole-block cap). The flag SHALL reach emerge unchanged; without `-v` the body SHALL NOT be
+printed.
 
-#### Scenario: Запрос показан
+#### Scenario: Request is shown
 
-- **WHEN** выполнено `aimerge -av ...` с настроенным endpoint
-- **THEN** перед результатом каждого LLM-вызова в stderr напечатан человекочитаемый блок
-  запроса (при переполнении — с плашкой усечения), без ошибок и предупреждений
+- **WHEN** `aimerge -av ...` is run with a configured endpoint
+- **THEN** before the result of each LLM call a human-readable request block is printed to
+  stderr (with a truncation badge on overflow), without errors or warnings
 
-#### Scenario: Raw JSON в дампе отсутствует
+#### Scenario: Raw JSON absent from the dump
 
-- **WHEN** при `-v` напечатан дамп любого запроса
-- **THEN** ни одна строка дампа не является сериализованным JSON-объектом или массивом и в
-  тексте нет экранированных кавычек вида `\"`
+- **WHEN** a dump of any request is printed with `-v`
+- **THEN** no dump line is a serialized JSON object or array and the text contains no escaped
+  quotes of the form `\"`
 
-#### Scenario: Усечение видно
+#### Scenario: Truncation is visible
 
-- **WHEN** длинное поле сообщения или блок целиком превышают свой кап
-- **THEN** усечённое место помечено плашкой с исходным числом символов, обрыв не выглядит
-  как полный текст
+- **WHEN** a long message field or the whole block exceed their cap
+- **THEN** the truncated place is marked with a badge stating the original number of
+  characters, the cut-off does not look like the full text
 
-#### Scenario: Без -v тел нет
+#### Scenario: No bodies without -v
 
-- **WHEN** выполнено `aimerge -a ...` без `-v`
-- **THEN** в stderr есть только короткие строки анонсов, дампов запросов нет
+- **WHEN** `aimerge -a ...` is run without `-v`
+- **THEN** stderr contains only short announcement lines, no request dumps
 
-### Requirement: Дисциплина секретов и шума
+### Requirement: Secret and noise discipline
 
-Строки активности и verbose-дампы SHALL не содержать API-ключ, заголовок `Authorization`
-и иные материалы аутентификации; значения, пересекающиеся с ключом, SHALL маскироваться.
-Тривиальные read-only пробы окружения (`findmnt`, чтение `/proc`) SHALL не порождать строк
-активности. Оформление строк активности SHALL следовать console-output: информационный стиль
-без цветового акцента, в pipe — полностью plain.
+Activity lines and verbose dumps SHALL NOT contain the API key, the `Authorization` header
+or other authentication material; values overlapping with the key SHALL be masked. Trivial
+read-only environment probes (`findmnt`, reading `/proc`) SHALL NOT produce activity lines.
+The styling of activity lines SHALL follow console-output: informational style without a
+color accent, fully plain in a pipe.
 
-#### Scenario: Ключ не утекает
+#### Scenario: The key does not leak
 
-- **WHEN** выполнено `-v` с `api_key` в конфиге
-- **THEN** ни в одном дампе stderr нет значения ключа и заголовка Authorization
+- **WHEN** `-v` is run with `api_key` in the config
+- **THEN** no stderr dump contains the key value or the Authorization header
 
-#### Scenario: Пробы окружения молчат
+#### Scenario: Environment probes are silent
 
-- **WHEN** сбор машинного контекста выполняет `findmnt` и чтение `/proc/1/comm`
-- **THEN** строк активности про эти команды нет
+- **WHEN** machine-context collection runs `findmnt` and reads `/proc/1/comm`
+- **THEN** there are no activity lines about those commands
 
-#### Scenario: Pipe без escape-кодов
+#### Scenario: Pipe without escape codes
 
-- **WHEN** stderr прогона перенаправлен в файл
-- **THEN** строки активности не содержат ANSI escape-кодов
+- **WHEN** the run's stderr is redirected to a file
+- **THEN** activity lines contain no ANSI escape codes
 
-### Requirement: Человекочитаемый дамп запроса
+### Requirement: Human-readable request dump
 
-Каждая строка дампа запроса SHALL идти в stderr с префиксом `aimerge: ` и SHALL описывать
-содержимое словами: заголовок с параметрами вызова, затем по одному блоку на сообщение
-(порядковый номер, роль, размер, превью текста), tool-call'ы ассистента — именем и
-аргументами, результаты инструментов — отдельным блоком, инструменты — списком с описаниями.
-Вложенные и неизвестные поля payload SHALL выводиться парами `key=value` с отступом; синтаксис
-JSON в строках дампа не используется.
+Each request dump line SHALL go to stderr with the prefix `aimerge: ` and SHALL describe the
+content in words: a header with the call parameters, then one block per message (ordinal
+number, role, size, text preview), assistant tool-calls — by name and arguments, tool
+results — as a separate block, tools — as a list with descriptions. Nested and unknown
+payload fields SHALL be printed as indented `key=value` pairs; JSON syntax is not used in
+dump lines.
 
-#### Scenario: Заголовок вызова
+#### Scenario: Call header
 
-- **WHEN** при `-v` напечатан дамп запроса
-- **THEN** первой строкой блока указаны модель, температура, число сообщений и число
-  инструментов, а также общий размер тела запроса
+- **WHEN** a request dump is printed with `-v`
+- **THEN** the first line of the block states the model, temperature, number of messages and
+  number of tools, plus the total size of the request body
 
-#### Scenario: Сообщения по блоку
+#### Scenario: One block per message
 
-- **WHEN** запрос содержит системный промпт, пользовательский текст и историю
-- **THEN** каждое сообщение занимает отдельную строку вида «№ · роль · N символов · превью»,
-  многострочное содержимое свёрнуто в одну строку без потери признака объёма
+- **WHEN** the request contains a system prompt, user text and history
+- **THEN** each message occupies its own line of the form "№ · role · N characters ·
+  preview", multi-line content is collapsed into one line without losing the volume indicator
 
-#### Scenario: Tool-call виден командой
+#### Scenario: Tool-call is visible as a command
 
-- **WHEN** в истории запроса есть ответ ассистента с tool-call'ами
-- **THEN** каждый показан строкой с именем инструмента и его аргументами в виде `key=value`,
-  без JSON-обёртки и без Base64/экранирования
+- **WHEN** the request history contains an assistant reply with tool-calls
+- **THEN** each is shown as a line with the tool name and its arguments as `key=value`,
+  without a JSON wrapper and without Base64/escaping
 
-#### Scenario: Результат инструмента свёрнут
+#### Scenario: Tool result is collapsed
 
-- **WHEN** в запросе есть результат инструмента на тысячи символов
-- **THEN** строка содержит имя инструмента (или идентификатор вызова), размер и превью
-  начала, а не весь текст результата
+- **WHEN** the request contains a tool result thousands of characters long
+- **THEN** the line contains the tool name (or the call identifier), the size and a preview
+  of the beginning, not the whole result text
 
-#### Scenario: Инструменты перечислены
+#### Scenario: Tools are listed
 
-- **WHEN** запрос передаёт набор инструментов
-- **THEN** после сообщений напечатан список инструментов по одной строке на инструмент: имя и
-  описание (при длинном описании — с плашкой усечения)
+- **WHEN** the request passes a set of tools
+- **THEN** after the messages a tool list is printed, one line per tool: name and description
+  (with a truncation badge for a long description)
 
-#### Scenario: Неизвестное поле не превращается в JSON
+#### Scenario: Unknown field does not turn into JSON
 
-- **WHEN** в payload появилось поле, не знакомое оформителю дампа (вложенный объект или массив)
-- **THEN** оно показано парами `key=value` с отступом (для массива — с индексом элемента) и не
-  печатается как сериализованный JSON
+- **WHEN** a field unknown to the dump formatter appears in the payload (a nested object or array)
+- **THEN** it is shown as indented `key=value` pairs (for an array — with the element index)
+  and is not printed as serialized JSON
 
-#### Scenario: Дамп не мешает окружению прогона
+#### Scenario: The dump does not disturb the run environment
 
-- **WHEN** stderr прогона с `-v` перенаправлен в файл (или задан `NO_COLOR`)
-- **THEN** строки дампа полностью plain, без ANSI escape-кодов, stdout emerge и коды выхода
-  не затронуты
+- **WHEN** the stderr of a `-v` run is redirected to a file (or `NO_COLOR` is set)
+- **THEN** dump lines are fully plain, without ANSI escape codes, emerge stdout and exit
+  codes are unaffected
 
-### Requirement: Прогресс риск-тирования плана
-Перед циклом классификации уровней риска aimerge SHALL напечатать в stderr смету:
-число пакетов плана, число пакетов без готовой записи кэша и оценку времени на их
-разбор. На каждый пакет, разбираемый обращением к модели, SHALL печататься строка
-прогресса с позицией в цикле; строки активности SHALL не трогать stdout emerge и коды
-выхода. Полное попадание в кэш SHALL не порождать строк прогресса.
+### Requirement: Plan risk-tiering progress
+Before the risk-tier classification loop aimerge SHALL print an estimate to stderr: the
+number of plan packages, the number of packages without a ready cache entry and an estimated
+time to analyse them. For each package analysed by a model call, a progress line with the
+position in the loop SHALL be printed; activity lines SHALL not touch emerge stdout or exit
+codes. A full cache hit SHALL NOT produce progress lines.
 
-#### Scenario: Длинный цикл виден с самого начала
-- **WHEN** план содержит 145 пакетов, из них 127 без записи кэша, и endpoint настроен
-- **THEN** до первого обращения к модели напечатана смета (145 пакетов, 127 без кэша, оценка времени), далее каждая классификация помечена позицией вида `3/127` с именем пакета
+#### Scenario: Long loop is visible from the start
+- **WHEN** the plan contains 145 packages, 127 of them without a cache entry, and the endpoint is configured
+- **THEN** before the first model call an estimate is printed (145 packages, 127 without cache, a time estimate), then each classification is marked with a position like `3/127` and the package name
 
-#### Scenario: Кэш закрыл план молча
-- **WHEN** все пакеты плана уже классифицированы в кэше
-- **THEN** строк прогресса классификации нет, смета не обещает работу модели
+#### Scenario: Cache closed the plan silently
+- **WHEN** all plan packages are already classified in the cache
+- **THEN** there are no classification progress lines, the estimate does not promise model work
 
-#### Scenario: Модель недоступна — смета не врёт
-- **WHEN** endpoint не настроен или классификация идёт по детерминированным подсказкам
-- **THEN** смета и строки прогресса классификации не печатаются, консервативный fallback работает как раньше
+#### Scenario: Model unavailable — estimate does not lie
+- **WHEN** the endpoint is not configured or classification runs on deterministic hints
+- **THEN** the estimate and classification progress lines are not printed, the conservative fallback works as before
 
-#### Scenario: stdout мутационного прогона чист
-- **WHEN** обычный (не pretend) прогон с длинным циклом классификации выводит stdout в файл
-- **THEN** в файле только вывод emerge, смета и прогресс — в stderr
+#### Scenario: Mutating run stdout is clean
+- **WHEN** a regular (non-pretend) run with a long classification loop writes its stdout to a file
+- **THEN** the file contains only emerge's output, the estimate and progress are in stderr
 
-### Requirement: Смета различает способы разбора
-Смета разбора SHALL показывать, как план будет закрыт: сколько пакетов уже закрыто
-объявлением оператора, подсказкой, кэшем и прослойкой, сколько разберёт модель и сколько
-не уложится в потолок обращений. Обещанное время SHALL относиться только к пакетам,
-которые модель действительно разберёт. Если потолок сработал, итог прогона SHALL
-содержать число пакетов, не разобранных моделью.
+### Requirement: Estimate distinguishes analysis methods
+The analysis estimate SHALL show how the plan will be closed: how many packages are already
+closed by an operator declaration, a hint, the cache and the layer, how many the model will
+analyse and how many will not fit within the call ceiling. The promised time SHALL refer only
+to the packages the model will actually analyse. If the ceiling triggered, the run summary
+SHALL contain the number of packages not analysed by the model.
 
-#### Scenario: Объявленное оператором не обещается модели
-- **WHEN** из 674 пакетов плана 30 объявлены в `/etc/portage/aimerge/tiers`
-- **THEN** смета не относит их ни к разбору моделью, ни к неразобранным: они закрыты до цикла, и в дайджесте их способ — `declared`
+#### Scenario: Operator-declared is not promised to the model
+- **WHEN** 30 of the plan's 674 packages are declared in `/etc/portage/aimerge/tiers`
+- **THEN** the estimate assigns them neither to model analysis nor to unanalysed ones: they are closed before the loop, and in the digest their method is `declared`
 
-#### Scenario: Разбор по частям виден в смете
-- **WHEN** из 674 пакетов плана 405 закрывает прослойка, 90 разбирает модель, остальные не укладываются в потолок
-- **THEN** смета называет каждую часть, а обещанное время отнесено только к тем пакетам, которые модель действительно разберёт
+#### Scenario: Partial analysis is visible in the estimate
+- **WHEN** of the plan's 674 packages the layer closes 405, the model analyses 90 and the rest do not fit within the ceiling
+- **THEN** the estimate names each part, and the promised time is attributed only to the packages the model will actually analyse
 
-#### Scenario: Неразобранные видны в итоге
-- **WHEN** потолок обращений сработал в середине цикла
-- **THEN** итог прогона содержит число пакетов, получивших консервативный уровень вместо разбора, а не только распределение уровней
+#### Scenario: Unanalysed are visible in the summary
+- **WHEN** the call ceiling triggered in the middle of the loop
+- **THEN** the run summary contains the number of packages that received a conservative tier instead of analysis, not only the tier distribution
 
-### Requirement: Предварительный итог разбора
-При достижении границы бюджета разбора aimerge SHALL напечатать в stderr предварительный
-итог: распределение по уровням уже разобранного (именами уровней), число разобранных и
-оставшихся пакетов и потраченное время. Итог SHALL печататься и там, где оператору
-задается вопрос, и там, где его нет, — оператор не SHALL узнавать о недоисследованном
-плане из молчаливого консервативного уровня.
+### Requirement: Preliminary analysis summary
+When the analysis budget boundary is reached, aimerge SHALL print a preliminary summary to
+stderr: the distribution by tiers of what has already been analysed (by tier names), the
+number of analysed and remaining packages and the time spent. The summary SHALL be printed
+both where the operator is asked a question and where they are not — the operator SHALL NOT
+learn about an under-explored plan from a silent conservative tier.
 
-#### Scenario: Недоисследованный план виден без вопроса
-- **WHEN** границы бюджета достигнуты в `--noninteractive`
-- **THEN** в stderr напечатано предварительное распределение и число неразобранных пакетов, вопросов нет
+#### Scenario: Under-explored plan is visible without a question
+- **WHEN** the budget boundary is reached in `--noninteractive`
+- **THEN** the preliminary distribution and the number of unanalysed packages are printed to stderr, there are no questions
 
-#### Scenario: Итог назван именами уровней
-- **WHEN** из разобранных пакетов два имеют уровень `boot`, пять — `display`, восемьдесят три — `rest`
-- **THEN** в предварительном итоге уровни названы именами словаря, а не числами и не словом «тир»
+#### Scenario: Summary is named by tier names
+- **WHEN** of the analysed packages two have tier `boot`, five — `display`, eighty-three — `rest`
+- **THEN** the preliminary summary names the levels by their dictionary names, not numbers and not the word "tier"

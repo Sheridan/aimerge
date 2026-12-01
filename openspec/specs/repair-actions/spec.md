@@ -1,195 +1,280 @@
 # repair-actions Specification
 
 ## Purpose
-Замкнутый белый список исполняемых починок: род «белая команда» с фиксированными argv-шаблонами, бэкапом, аудитом и механическим undo; исполняемые варианты по классам находок план-триажа; ньюз-дайджест GLSA/news как read-only действие.
+A closed whitelist of executable repairs: the "white command" family with fixed argv
+templates, a backup, audit and mechanical undo; executable options per plan-triage finding
+class; the GLSA/news digest as a read-only action.
 
 ## Requirements
 
-### Requirement: Закрытый белый список исполняемых починок
+### Requirement: Closed whitelist of executable repairs
 
-Каждое исполняемое действие aimerge SHALL принадлежать закрытому перечислимому белому списку: род, цель, параметры, идемпотентность или обязательный бэкап перед исполнением, аудит-запись и механически выводимый текст отмены. Модель SHALL заполнять только валидируемые слоты шаблонов (cpv, атом, keyword-строка); произвольные argv, пути или команды от модели не исполняются никогда. Каждое действие применяется только через существующий apply-канал (согласие/матрица, аудит, единственная точка мутации).
+Every executable aimerge action SHALL belong to a closed enumerated whitelist: family,
+target, parameters, idempotency or a mandatory backup before execution, an audit record and
+a mechanically derivable undo text. The model SHALL only fill validated template slots
+(cpv, atom, keyword string); arbitrary argv, paths or commands from the model are never
+executed. Every action is applied only through the existing apply channel
+(consent/matrix, audit, the single mutation point).
 
-#### Scenario: Нет свободной команды
+#### Scenario: No free-form command
 
-- **WHEN** модель предлагает «выполнить» строку, не являющуюся экземпляром шаблона белого списка
-- **THEN** действие не исполняется; предложение может быть напечатано только как текст вне исполняемых вариантов
+- **WHEN** the model proposes to "execute" a string that is not an instance of a whitelist
+  template
+- **THEN** the action is not executed; the suggestion may only be printed as text outside
+  the executable options
 
-#### Scenario: Отмена в consent-формулировке
+#### Scenario: Undo in the consent wording
 
-- **WHEN** consent-формулировка варианта с правкой `package.accept_keywords` показывается оператору
-- **THEN** в ней указан способ отмены, определяемый видом механически (удаление строки с аудит-маркером aimerge)
+- **WHEN** the consent wording of an option editing `package.accept_keywords` is shown to
+  the operator
+- **THEN** it states the undo method, determined from the kind mechanically (removing the
+  line with the aimerge audit marker)
 
-### Requirement: Род действий «белая команда»
+### Requirement: The "white command" action family
 
-Белый список SHALL поддерживать род «исполнение белой команды»: фиксированный argv-шаблон с валидируемыми слотами, идемпотентность или обязательный бэкап, аудит до исполнения. Состав рода: `emaint --check world` — read-only диагностика; `emaint --fix world` — с бэкапом world-файла и отменой восстановлением копии; `emerge --deselect <атом>` — слот валидируется как **дословная строка world-файла** (не CPV и не версия пакета), отмена — `emerge --noreplace <атом>`. Эффект deselect SHALL проверяться по world-файлу: нулевой код возврата при оставшейся записи починкой не является.
+The whitelist SHALL support the "execute a white command" family: a fixed argv template
+with validated slots, idempotency or a mandatory backup, audit before execution. Family
+composition: `emaint --check world` — read-only diagnostics; `emaint --fix world` — with a
+backup of the world file and undo by restoring the copy; `emerge --deselect <atom>` — the
+slot is validated as a **verbatim world-file line** (not a CPV and not a package version),
+undo — `emerge --noreplace <atom>`. The deselect effect SHALL be checked against the world
+file: a zero exit code with the entry still left in place is not a repair.
 
-#### Scenario: Мир-файл чинится с бэкапом
+#### Scenario: The world file is repaired with a backup
 
-- **WHEN** выбран вариант «repair the world file (emaint --fix world)»
-- **THEN** копия world-файла с именем, содержащим `aimerge` и идентификатор прогона, создана до модификации и при повторном исполнении этого прогона не перезаписывается, команда исполнена с фиксированным argv, запись в журнале решений содержит путь копии
+- **WHEN** the option "repair the world file (emaint --fix world)" is chosen
+- **THEN** a copy of the world file with a name containing `aimerge` and the run identifier
+  is created before the modification and is not overwritten on a re-run of this run, the
+  command is executed with a fixed argv, the decision log record contains the copy's path
 
-#### Scenario: Deselect только члена world
+#### Scenario: Deselect only a world member
 
-- **WHEN** атом варианта отсутствует в world (например, был убран параллельным прогоном) или не совпадает со строкой world дословно — это CPV, версия или атом с другим слотом
-- **THEN** действие отклонено валидатором слота до исполнения, emerge не запущен, система не изменена, вариант помечен неактуальным
+- **WHEN** the option's atom is absent from world (e.g. it was removed by a parallel run)
+  or does not match the world line verbatim — it is a CPV, a version or an atom with a
+  different slot
+- **THEN** the action is rejected by the slot validator before execution, emerge is not
+  started, the system is unchanged, the option is marked stale
 
-#### Scenario: Deselect без эффекта не считается починкой
+#### Scenario: A deselect without effect is not counted as a repair
 
-- **WHEN** `emerge --deselect` завершился с кодом 0, а перечитанный world по-прежнему содержит эту запись (portage напечатал `No matching atoms found in "world"`)
-- **THEN** вариант не учтён прогоном как исполненная починка, в аудите стоит отметка об отсутствии эффекта, оператору печатается сообщение с точной командой ручного deselect
+- **WHEN** `emerge --deselect` finished with exit code 0 while the re-read world still
+  contains the entry (portage printed `No matching atoms found in "world"`)
+- **THEN** the option is not counted by the run as an executed repair, the audit carries a
+  no-effect marker, the operator is printed a message with the exact manual deselect command
 
-#### Scenario: Проверка мира — инструмент, не мутация
+#### Scenario: World check is a tool, not a mutation
 
-- **WHEN** агент в разборе вызывает `emaint --check world`
-- **THEN** вывод возвращается как результат инструмента, файловая система не изменена, consent не требуется
+- **WHEN** the agent calls `emaint --check world` during analysis
+- **THEN** the output is returned as a tool result, the file system is unchanged, consent
+  is not required
 
-#### Scenario: Отмена deselect возвращает запись в world
+#### Scenario: Undoing a deselect returns the entry to world
 
-- **WHEN** оператор отменяет исполненный deselect показанной отменой `emerge --noreplace <атом>` и пакет уже установлен (мердж не требуется)
-- **THEN** та же строка, что была снята, возвращается в world-файл; показанная отмена отличается от фактически применимой командой только флагом `--noreplace` и зафиксирована в аудит-записи исполненного deselect
+- **WHEN** the operator undoes an executed deselect with the shown undo
+  `emerge --noreplace <atom>` and the package is already installed (no merge is needed)
+- **THEN** the same line that was removed returns to the world file; the shown undo differs
+  from the actually applicable command only by the `--noreplace` flag and is recorded in
+  the audit entry of the executed deselect
 
-### Requirement: Исполняемые починки по находкам план-триажа
+### Requirement: Executable repairs per plan-triage finding class
 
-Для каждого класса находок план-триажа белый список SHALL иметь хотя бы один исполняемый вариант: маска зависимости пропущенного пакета — правка `accept_keywords` с exact-атомом и keyword; конфликт с установленным — `accept_keywords`/`use`-правка или deselect виновного атома; проблемы world-файла — `emaint --fix world`; `config file needs updating` — применение etcupdate по конкретному файлу (спека etc-update-llm). Отчёт и consent-диалог SHALL NOT печатать «система это пока не исполнит» для находок, покрытых этими вариантами.
+For each plan-triage finding class the whitelist SHALL have at least one executable option:
+a dependency mask of a skipped package — an `accept_keywords` edit with an exact atom and
+keyword; a conflict with an installed package — an `accept_keywords`/`use` edit or a
+deselect of the culprit atom; world-file problems — `emaint --fix world`;
+`config file needs updating` — applying etcupdate to the specific file (spec
+etc-update-llm). The report and the consent dialog SHALL NOT print "the system does not
+execute this yet" for findings covered by these options.
 
-#### Scenario: Живой кейс закрыт целиком
+#### Scenario: A live case is fully covered
 
-- **WHEN** обработан прогон с находками edk2-bin/qemu (конфликт), yazi/jemalloc (mask), world-файл, `package.env/lto needs updating`
-- **THEN** каждая находка имеет исполняемый вариант меню; ни одна не помечена «не исполняемо»
+- **WHEN** a run is processed with findings edk2-bin/qemu (conflict), yazi/jemalloc (mask),
+  the world file, `package.env/lto needs updating`
+- **THEN** each finding has an executable menu option; none is marked "not executable"
 
-### Requirement: Ньюз-дайджест как read-only действие
+### Requirement: News digest as a read-only action
 
-При наличии непрочитанных элементов GLSA/news aimerge SHALL исполнить чтение сам (список и тела непрочитанных — read-only) и включить LLM-дайджест (сущность, затронутые пакеты из плана/мира, срочность) в отчёт; текст «прочитайте вручную» без содержимого не SHALL считаться обработкой. При недоступном LLM печатается детерминированный список (заголовок, дата, id).
+When there are unread GLSA/news items aimerge SHALL perform the reading itself (listing and
+reading the unread bodies is read-only) and include an LLM digest (substance, affected
+packages from the plan/world, urgency) in the report; a "read it manually" text without
+content SHALL NOT count as handling. When the LLM is unavailable, a deterministic list is
+printed (title, date, id).
 
-#### Scenario: Дайджест вместо приглашения
+#### Scenario: A digest instead of a prompt
 
-- **WHEN** в прогоне есть непрочитанные новости, endpoint настроен
-- **THEN** отчёт содержит дайджест каждой непрочитанной новости; команда `eselect news read` оператору не предлагается
+- **WHEN** the run has unread news, the endpoint is configured
+- **THEN** the report contains a digest of each unread news item; the command
+  `eselect news read` is not offered to the operator
 
-### Requirement: Имя файла канала правки — то, что читает portage
+### Requirement: Edit-channel file names are what portage reads
 
-Канал правки `package.*` SHALL называть файл правки так, как его называет
-portage, а не по внутреннему имени вида: правка принятия лицензий пишется в
-`package.license`, остальные виды — в файл вида. Файлы, которые portage не
-читает, канал SHALL NOT создавать; каталог с читаемым именем трактуется как
-каталожная раскладка. Одно и то же имя SHALL использоваться записью, отменой
-строк прогона, обзором строк, текстом отмены и анонсом активности.
+The `package.*` edit channel SHALL name the edited file the way portage names it,
+not after the internal kind name; the license-acceptance edit is written to
+`package.license`, the other kinds — to the kind's file. Files that portage does
+not read, the channel SHALL NOT create; a directory with a readable name is
+treated as a directory layout. The same name SHALL be used by the write, the
+undo of the run's lines, the review of lines, the undo text and the activity
+announcement.
 
-#### Scenario: Остальные виды пишут в файл вида
+#### Scenario: The other kinds write to the kind's file
 
-- **WHEN** исполняется правка вида `use`, `accept_keywords`, `mask`, `unmask`
-  или `env` на хосте с файловой раскладкой
-- **THEN** строка дописана в `package.use`, `package.accept_keywords`,
-  `package.mask`, `package.unmask` или `package.env` соответственно — имена
-  всех видов зафиксированы и сверены с перечнем читаемых portage имён
+- **WHEN** an edit of kind `use`, `accept_keywords`, `mask`, `unmask`
+  or `env` is executed on a host with a file layout
+- **THEN** the line is appended to `package.use`, `package.accept_keywords`,
+  `package.mask`, `package.unmask` or `package.env` respectively — the names
+  of all kinds are fixed and checked against the list of names portage reads
 
-#### Scenario: Правка лицензий попадает в читаемый файл
+#### Scenario: The license edit lands in a readable file
 
-- **WHEN** выбрана правка вида `accept_license` с строкой вида `www-servers/nginx *NEEDED-licence` и `/etc/portage` хранит файлы
-- **THEN** строка с аудит-комментарием `# aimerge:` дописана в `package.license`, файл `package.accept_license` не создан и не изменён, перезапущенный emerge больше не сообщает о непринимаемой лицензии
+- **WHEN** an edit of kind `accept_license` is chosen with a line like
+  `www-servers/nginx *NEEDED-licence` and `/etc/portage` stores files
+- **THEN** the line with the audit comment `# aimerge:` is appended to `package.license`,
+  the file `package.accept_license` is not created and not modified, a restarted emerge no
+  longer reports an unaccepted license
 
-#### Scenario: Каталог лицензий — файл категории
+#### Scenario: The license directory — a category file
 
-- **WHEN** `package.license` — каталог (каталожная раскладка) и выбрана правка лицензий для `dev-libs/foo`
-- **THEN** строка дописана в `package.license/dev-libs`, файл `package.license` рядом с каталогом не создан, прочие файлы каталога не изменены
+- **WHEN** `package.license` is a directory (directory layout) and a license edit is chosen
+  for `dev-libs/foo`
+- **THEN** the line is appended to `package.license/dev-libs`, no file `package.license` is
+  created next to the directory, the other files of the directory are unchanged
 
-#### Scenario: Показанное и обещанное имя совпадают с записанным
+#### Scenario: The shown and promised name matches the written one
 
-- **WHEN** consent-формулировка правки лицензий показывает оператору строку «edit: …» и способ отмены, а затем правка исполняется
-- **THEN** в формулировке, в анонсе активности и в фактическом пути записано `package.license` (или `package.license/<category>` на каталожной раскладке), а не имя вида
+- **WHEN** the consent wording of a license edit shows the operator an "edit: …" line and
+  an undo method, and then the edit is executed
+- **THEN** the wording, the activity announcement and the actual path all record
+  `package.license` (or `package.license/<category>` on a directory layout), not the kind
+  name
 
-#### Scenario: Отмена и обзор работают с читаемым именем
+#### Scenario: Undo and review work with the readable name
 
-- **WHEN** прогон дописал строку лицензий и его правки отменены, либо запрошен обзор строк правок лицензий
-- **THEN** из `package.license` (включая файлы внутри, если это каталог) удалены только строки этого прогона с аудит-маркером, обзор показывает строки этого файла, ни один файл с именем, которое portage не читает, не создан
+- **WHEN** a run appended a license line and its edits were undone, or a review of license
+  edit lines is requested
+- **THEN** only this run's lines with the audit marker are removed from `package.license`
+  (including files inside it, if it is a directory), the review shows this file's lines, no
+  file with a name portage does not read is created
 
-#### Scenario: У каждого вида есть читаемое имя файла
+#### Scenario: Every kind has a readable file name
 
-- **WHEN** в закрытый перечень видов правки добавлен новый вид
-- **THEN** для него определено имя файла, которое читает portage, и тест сверяет весь перечень с множеством читаемых имён — вид, для которого имя не определено или ведёт в нечитаемый файл, не проходит проверку
+- **WHEN** a new kind is added to the closed list of edit kinds
+- **THEN** a file name that portage reads is defined for it, and a test checks the whole
+  list against the set of readable names — a kind with no defined name or leading to an
+  unreadable file fails the check
 
-### Requirement: Каталог вместо файла в канале правки package.*
+### Requirement: Directory instead of file in the package.* edit channel
 
-Канал правки `package.*` SHALL выбирать цель по фактической файловой системе
-`/etc/portage`: если `package.<kind>` — каталог, строка с аудит-маркером
-пишется в `package.<kind>/<category>`, где `<category>` — категория атома из
-строки; если это файл или отсутствует — append в `package.<kind>`, как сейчас.
-Раскладка хоста SHALL NOT переписываться, правки вне `/etc/portage`
-невозможны, а путь, названный оператору до исполнения, SHALL совпадать с
-фактически записанным.
+The `package.*` edit channel SHALL choose the target by the actual `/etc/portage` file system: if
+`package.<kind>` is a directory, the line with the audit marker is written to
+`package.<kind>/<category>`, `<category>` being the atom's category from the line; if it is a file
+or missing — appended into `package.<kind>`. The host's layout SHALL NOT be rewritten, edits
+outside `/etc/portage` are impossible, and the path named to the operator before execution SHALL
+match the written one.
 
-#### Scenario: Каталог с файлами по категориям
+#### Scenario: A directory with per-category files
 
-- **WHEN** `/etc/portage/package.accept_keywords` — каталог и выбранный вариант добавляет `=dev-libs/jemalloc-5.4.0-r2 ~amd64`
-- **THEN** строка с аудит-комментарием `# aimerge:` дописана в `package.accept_keywords/dev-libs` (файл создан, если его не было), файл `package.accept_keywords` не создан, прочие файлы каталога не изменены, прогон продолжился с перезапуском emerge
+- **WHEN** `/etc/portage/package.accept_keywords` is a directory and the chosen option
+  adds `=dev-libs/jemalloc-5.4.0-r2 ~amd64`
+- **THEN** the line with the audit comment `# aimerge:` is appended to
+  `package.accept_keywords/dev-libs` (the file is created if it was missing), the file
+  `package.accept_keywords` is not created, the other files of the directory are
+  unchanged, the run continued with a restarted emerge
 
-#### Scenario: Файл остаётся файлом
+#### Scenario: A file stays a file
 
-- **WHEN** `package.use` — обычный файл и выбрана правка `use`
-- **THEN** строка дописана в `package.use`, каталог не создан
+- **WHEN** `package.use` is a regular file and a `use` edit is chosen
+- **THEN** the line is appended to `package.use`, no directory is created
 
-#### Scenario: Цели нет — создаётся файл
+#### Scenario: No target — a file is created
 
-- **WHEN** `package.accept_keywords` отсутствует в `/etc/portage`
-- **THEN** создан обычный файл `package.accept_keywords` с этой строкой (каталожная раскладка не навязывается)
+- **WHEN** `package.accept_keywords` is missing from `/etc/portage`
+- **THEN** a regular file `package.accept_keywords` is created with this line (the
+  directory layout is not imposed)
 
-#### Scenario: Строка без категории
+#### Scenario: A line without a category
 
-- **WHEN** `package.mask` — каталог, а строка правки не содержит атома с категорией (`*/* cuda`, set-атом, мусор от парсера)
-- **THEN** строка дописана в зарезервированный файл `package.mask/aimerge` того же каталога (append, существующие строки целы), ничего не записано в имя, которое не является файлом внутри `/etc/portage`
+- **WHEN** `package.mask` is a directory and the edit line contains no atom with a category
+  (`*/* cuda`, a set atom, parser garbage)
+- **THEN** the line is appended to the reserved file `package.mask/aimerge` of the same
+  directory (append, existing lines intact), nothing is written to a name that is not a
+  file inside `/etc/portage`
 
-#### Scenario: Цель недоступна как файл — отказа нет в тишине
+#### Scenario: The target is unavailable as a file — no silent refusal
 
-- **WHEN** цель внутри каталога существует, но не является обычным файлом (например, подкаталог с именем категории) или запись невозможна
-- **THEN** ни один файл не изменён, оператору напечатано сообщение с указанием цели и причины, прогон не завершается traceback'ом
+- **WHEN** the target inside the directory exists but is not a regular file (e.g. a
+  subdirectory named after the category) or writing is impossible
+- **THEN** no file is modified, the operator is printed a message naming the target and the
+  reason, the run does not end with a traceback
 
-#### Scenario: Показанный путь = записанный
+#### Scenario: Shown path = written path
 
-- **WHEN** consent-формулировка варианта правки `package.*` показывает оператору строку «edit: …» и способ отмены
-- **THEN** в них назван тот же путь, что и файл, в который реально записана строка (например, `package.accept_keywords/dev-libs`), и та же строка в анонсе активности
+- **WHEN** the consent wording of a `package.*` edit option shows the operator an
+  "edit: …" line and an undo method
+- **THEN** they name the same path as the file the line is actually written to (e.g.
+  `package.accept_keywords/dev-libs`), and the same line in the activity announcement
 
-### Requirement: Отмена и обзор правок обходят каталоги package.*
+### Requirement: Undo and review of edits traverse package.* directories
 
-Отмена правок прогона и обзор строк `package.*` SHALL обходить эти цели
-рекурсивно, включая файлы внутри каталогов: изменены могут быть только строки с
-аудит-маркером `# aimerge:` этого прогона, повторная отмена ничего не меняет,
-опустевшие файлы и каталоги не удаляются.
+The undo of a run's edits and the review of `package.*` lines SHALL traverse
+these targets recursively, including files inside directories: only lines with
+the audit marker `# aimerge:` of this run may be changed, a repeated undo
+changes nothing, emptied files and directories are not deleted.
 
-#### Scenario: Отмена строки в файле категории
+#### Scenario: Undo of a line in a category file
 
-- **WHEN** прогон дописал строку в `package.accept_keywords/dev-libs` и его правки отменены
-- **THEN** из этого файла удалены только строки этого прогона, строки пользователя целы, файл остался на диске (пустой, если своих строк не было), повторная отмена не изменила ни один файл
+- **WHEN** a run appended a line to `package.accept_keywords/dev-libs` and its edits were
+  undone
+- **THEN** only this run's lines are removed from this file, the user's lines are intact,
+  the file remains on disk (empty if it had no lines of its own), a repeated undo changed
+  no file
 
-#### Scenario: Обзор каталога
+#### Scenario: Reviewing a directory
 
-- **WHEN** `package.use` — каталог с файлами категорий и запрашивается обзор строк правок
-- **THEN** показаны строки из всех файлов каталога с различием «строка aimerge» / «строка пользователя»
+- **WHEN** `package.use` is a directory with category files and a review of edit lines is
+  requested
+- **THEN** lines from all files of the directory are shown, distinguishing an "aimerge
+  line" from a "user line"
 
-### Requirement: Вариант deselect строится по записям world, а не по CPV находки
+### Requirement: Deselect option built from world entries, not the finding's CPV
 
-Исполняемый вариант `emerge --deselect` для находки-конфликта SHALL строиться из фактического содержимого world-файла: атом берётся из записи world дословно, CPV из вывода emerge в слот не подставляется. Пакет с несколькими записями в world SHALL давать отдельный вариант на каждую запись; атом без слота, у которого portage снимает все записи пакета разом, SHALL появляться только тогда, когда такой записи ровно одна.
+The executable `emerge --deselect` option for a conflict finding SHALL be built from the
+actual world-file content: the atom is taken verbatim from the world entry, the CPV from
+emerge output is not substituted into the slot. A package with several world entries SHALL
+give a separate option per entry; an atom without a slot, for which portage removes all of
+the package's entries at once, SHALL appear only when there is exactly one such entry.
 
-#### Scenario: Версия кандидата не уходит в команду
+#### Scenario: The candidate version does not reach the command
 
-- **WHEN** находка `conflict` называет `sys-firmware/edk2-bin-202608_p1`, а в world лежит строка `sys-firmware/edk2-bin`
-- **THEN** вариант предлагает `emerge --deselect sys-firmware/edk2-bin` (в заголовке, в детали и в слоте атома — одна и та же дословная строка), а не строку с версией кандидата
+- **WHEN** the `conflict` finding names `sys-firmware/edk2-bin-202608_p1` and the world
+  file contains the line `sys-firmware/edk2-bin`
+- **THEN** the option offers `emerge --deselect sys-firmware/edk2-bin` (the same verbatim
+  line in the header, the detail and the atom slot), not a line with the candidate version
 
-#### Scenario: Несколько слотовых записей — отдельные варианты
+#### Scenario: Several slotted entries — separate options
 
-- **WHEN** пакет представлен в world записями `sys-devel/gcc`, `sys-devel/gcc:14` и `sys-devel/gcc:15` и по нему есть находка-конфликт
-- **THEN** в меню два исполняемых варианта — `sys-devel/gcc:14` и `sys-devel/gcc:15`, каждый называет свою запись и снимает только её; запись без слота `sys-devel/gcc` исполняемой не предлагается (она снимает все три) и остаётся ручной строкой. Вариант без слота исполняемый ровно тогда, когда это единственная запись пакета в world
+- **WHEN** a package is present in world by the entries `sys-devel/gcc`, `sys-devel/gcc:14`
+  and `sys-devel/gcc:15` and there is a conflict finding about it
+- **THEN** the menu has two executable options — `sys-devel/gcc:14` and `sys-devel/gcc:15`,
+  each naming its own entry and removing only it; the entry without a slot `sys-devel/gcc`
+  is not offered as executable (it removes all three) and stays a manual line. An option
+  without a slot is executable exactly when it is the package's only entry in world
 
-#### Scenario: Пакета нет в world — вариант не исполняемый
+#### Scenario: The package is not in world — the option is not executable
 
-- **WHEN** находка-конфликт называет пакет, записей которого в world нет
-- **THEN** исполняемого варианта deselect нет, находка остаётся советом с ручными командами (как и сейчас), а не пунктом меню
+- **WHEN** a conflict finding names a package with no entries in world
+- **THEN** there is no executable deselect option, the finding stays advice with manual
+  commands (as now), not a menu item
 
-#### Scenario: Нечитаемый world — ничего не предлагается
+#### Scenario: Unreadable world — nothing is offered
 
-- **WHEN** world-файл недоступен для чтения
-- **THEN** исполняемых вариантов deselect в меню нет (не «предложены и отклонены при исполнении»), совет напечатать точные команды ручного просмотра конфликта выведен
+- **WHEN** the world file is not readable
+- **THEN** there are no executable deselect options in the menu (not "offered and rejected
+  at execution"), the advice to print the exact manual commands for reviewing the conflict
+  is shown
 
-#### Scenario: Вариант без эффекта не предлагается повторно
+#### Scenario: An option without effect is not offered again
 
-- **WHEN** в одном прогоне выбранный вариант deselect исполнился без эффекта (запись осталась в world) и меню перестроилось после перезапущенного плана
-- **THEN** этот вариант в меню больше не появляется, оператору напечатан совет выполнить команду вручную; остальные варианты и merge доступны
+- **WHEN** in one run the chosen deselect option executed without effect (the entry stayed
+  in world) and the menu was rebuilt after a restarted plan
+- **THEN** this option no longer appears in the menu, the operator is printed the advice to
+  run the command manually; the other options and the merge remain available

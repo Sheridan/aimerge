@@ -2,195 +2,196 @@
 
 ## Purpose
 
-Определяет, как aimerge оформляет текстовый вывод в терминале: когда включать цвет, чем окрашивать собственные сообщения и блоки LLM, и как гарантирует чистоту текста на входе в LLM.
+Defines how aimerge styles text output in the terminal: when to enable color, with what to color its own messages and LLM blocks, and how it guarantees clean text at the LLM input.
 
 ## Requirements
 
-### Requirement: Включение цвета по окружению
-aimerge SHALL добавлять ANSI-коды в собственный вывод только когда целевой поток является TTY, переменная `NO_COLOR` не задана и `TERM` не равен `dumb`. При redirect в pipe/файл, в CI и при `NO_COLOR` собственный вывод SHALL быть полностью plain без каких-либо escape-кодов; переопределения этого правила конфигурацией не существует.
+### Requirement: Environment-based color enablement
+aimerge SHALL add ANSI codes to its own output only when the target stream is a TTY, the `NO_COLOR` variable is unset and `TERM` is not `dumb`. On redirect into a pipe/file, in CI and under `NO_COLOR` its own output SHALL be fully plain without any escape codes; no configuration override of this rule exists.
 
-#### Scenario: Цветной терминал
-- **WHEN** aimerge пишет сообщение об ошибке в TTY без `NO_COLOR`
-- **THEN** сообщение содержит ANSI-коды
+#### Scenario: Color terminal
+- **WHEN** aimerge writes an error message to a TTY without `NO_COLOR`
+- **THEN** the message contains ANSI codes
 
-#### Scenario: Перехват в pipe
-- **WHEN** вывод aimerge перенаправлен в файл или pipe
-- **THEN** в выходном потоке нет ни одного ANSI escape-кода от aimerge
+#### Scenario: Capture in a pipe
+- **WHEN** aimerge output is redirected into a file or pipe
+- **THEN** the output stream contains not a single ANSI escape code from aimerge
 
 #### Scenario: NO_COLOR
-- **WHEN** запущено в TTY с установленной переменной `NO_COLOR`
-- **THEN** собственный вывод aimerge plain
+- **WHEN** run in a TTY with the `NO_COLOR` variable set
+- **THEN** aimerge's own output is plain
 
-#### Scenario: Собственная раскраска emerge не трогается
-- **WHEN** emerge сам выводит крашеные строки в захваченном потоке
-- **THEN** aimerge передаёт эти строки в stdout без изменений, не добавляя и не удаляя коды
+#### Scenario: Emerge's own coloring is untouched
+- **WHEN** emerge itself prints colored lines into a captured stream
+- **THEN** aimerge passes those lines to stdout unchanged, adding and removing no codes
 
-### Requirement: Фиксированная палитра собственных сообщений
-aimerge SHALL окрашивать собственные сообщения фиксированной палитрой, не настраиваемой
-конфигурацией: ошибки — красным, предупреждения — жёлтым, успешный итог — зелёным; строки
-risk-tier в plan digest и doctor-отчёте — градиентом от красного (уровень `boot`) до
-приглушённого (высший уровень `rest`), причём градиент выбирается по порядковому номеру
-уровня, а строка подписана его именем; добавленные и удалённые строки diff конфигов —
-зелёным и красным; вопрос подтверждения — выделением; оформление блоков выбора решений и
-теги типов находок — фиксированными слотами соответствующих требований.
+### Requirement: Fixed palette for own messages
+aimerge SHALL color its own messages with a fixed palette that is not configurable:
+errors — red, warnings — yellow, a successful summary — green; risk-tier lines in the plan
+digest and the doctor report — a gradient from red (tier `boot`) to muted (highest tier
+`rest`), the gradient chosen by the tier's ordinal number while the line is labeled with its
+name; added and removed lines of config diffs — green and red; the confirmation question —
+with emphasis; the styling of decision-choice blocks and finding-type tags — fixed slots of
+the corresponding requirements.
 
-#### Scenario: Tier-градиент в дайджесте
-- **WHEN** план содержит пакеты уровней `boot` и `rest` и вывод идёт в TTY
-- **THEN** строка `boot` окрашена красным, строка `rest` — приглушённо, различие различимо без
-  чтения текста
+#### Scenario: Tier gradient in the digest
+- **WHEN** the plan contains packages of tiers `boot` and `rest` and output goes to a TTY
+- **THEN** the `boot` line is colored red, the `rest` line muted, the difference distinguishable
+  without reading the text
 
-#### Scenario: Ошибка отличается от информации
-- **WHEN** в TTY одновременно печатаются сообщение об ошибке и информационное сообщение
-- **THEN** сообщение об ошибке красное, информационное — без цветового акцента
+#### Scenario: Error differs from information
+- **WHEN** an error message and an informational message are printed to a TTY at the same time
+- **THEN** the error message is red, the informational one has no color accent
 
-#### Scenario: Цвет не зависит от подписи строки
-- **WHEN** язык вывода изменён и строка уровня подписана локализованным ярлыком
-- **THEN** цвет строки тот же, что при каноническом имени: градиент определён уровнем, а не
-  текстом подписи
+#### Scenario: Color does not depend on the line label
+- **WHEN** the output language is changed and the tier line is labeled with a localized label
+- **THEN** the line's color is the same as with the canonical name: the gradient is defined by
+  the tier, not by the label text
 
-### Requirement: Окраска LLM-блоков настраиваемыми цветами
-Весь пользовательский вывод LLM (ответы модели в tool-цикле, proposal агента, changelog-digest) SHALL оформляться единообразно: основной текст, рассуждения и строки-вопросы окрашиваются цветами из опции конфига `llm_colors` (рассуждения — бледнее основного текста); при отсутствии настройки — встроенными дефолтами. Управление показом рассуждений флагом `-v` не меняется: цвет не включает и не скрывает рассуждения.
+### Requirement: LLM block coloring with configurable colors
+All user-facing LLM output (model replies in the tool loop, the agent proposal, changelog-digest) SHALL be styled uniformly: main text, reasoning and question lines are colored with colors from the `llm_colors` config option (reasoning — dimmer than the main text); when the option is absent — with built-in defaults. Control of reasoning display via the `-v` flag does not change: color neither enables nor hides reasoning.
 
-#### Scenario: Proposal в TTY
-- **WHEN** proposal агента печатается в TTY и `llm_colors` настроен
-- **THEN** текст proposal окрашен настроенным цветом
+#### Scenario: Proposal in a TTY
+- **WHEN** the agent proposal is printed to a TTY and `llm_colors` is configured
+- **THEN** the proposal text is colored with the configured color
 
-#### Scenario: Настройка не задана
-- **WHEN** `llm_colors` отсутствует в конфиге и вывод идёт в TTY
-- **THEN** блоки LLM окрашены дефолтной палитрой, предупреждений нет
+#### Scenario: Option not set
+- **WHEN** `llm_colors` is absent from the config and output goes to a TTY
+- **THEN** LLM blocks are colored with the default palette, no warnings
 
-#### Scenario: Рассуждения бледнее текста
-- **WHEN** при `-v` в TTY печатаются рассуждения и основной ответ
-- **THEN** рассуждения визуально бледнее основного текста
+#### Scenario: Reasoning is dimmer than text
+- **WHEN** reasoning and the main reply are printed with `-v` in a TTY
+- **THEN** reasoning is visually dimmer than the main text
 
-### Requirement: Подсветка строк-вопросов LLM
-aimerge SHALL окрашивать в блоках LLM-вывода строки, начинающиеся с маркера `QUESTION:`, в отдельный цвет из `llm_colors`, сохраняя сам маркер видимым. Строки без маркера question-цвету не подлежат.
+### Requirement: Highlighting of LLM question lines
+aimerge SHALL color lines starting with the `QUESTION:` marker in LLM output blocks with a separate color from `llm_colors`, keeping the marker itself visible. Lines without the marker are not eligible for the question color.
 
-#### Scenario: Вопрос в proposal
-- **WHEN** текст proposal содержит строку «QUESTION: какой init вы используете?»
-- **THEN** эта строка окрашена question-цветом, остальные — цветом основного текста
+#### Scenario: Question in proposal
+- **WHEN** the proposal text contains the line "QUESTION: which init do you use?"
+- **THEN** that line is colored with the question color, the rest — with the main text color
 
-### Requirement: Чистый от ANSI вход в LLM
-aimerge SHALL удалять все ANSI escape-коды из текста вывода emerge и journalctl до его передачи в LLM: в описании инцидента и в результатах инструментов, запускающих внешние команды. Пост-запусковый дайджест SHALL распознавать строки установленных пакетов и в крашеном выводе emerge.
+### Requirement: ANSI-clean LLM input
+aimerge SHALL strip all ANSI escape codes from emerge and journalctl output text before passing it to the LLM: in the incident description and in the results of tools that run external commands. The post-run digest SHALL recognize installed-package lines even in colored emerge output.
 
-#### Scenario: Крашеный вывод в инциденте
-- **WHEN** сбойный вывод emerge содержал ANSI-коды
-- **THEN** в JSON инцидента, отправляемом модели, escape-кодов нет
+#### Scenario: Colored output in the incident
+- **WHEN** the failing emerge output contained ANSI codes
+- **THEN** the incident JSON sent to the model contains no escape codes
 
-#### Scenario: Дайджест на живом крашеном emerge
-- **WHEN** успешный прогон выдал крашеные `[ebuild`-строки
-- **THEN** пост-запусковый дайджест перечисляет установленные пакеты, а не «ничего»
+#### Scenario: Digest on live colored emerge
+- **WHEN** a successful run produced colored `[ebuild` lines
+- **THEN** the post-run digest lists the installed packages, not "nothing"
 
-### Requirement: Plain text в выводимом тексте LLM
-Все промпты, чей ответ показывается пользователю (агент, changelog-digest, etc-решения), SHALL явно требовать от модели plain text без markdown-разметки. aimerge SHALL НЕ рендерить markdown и SHALL НЕ вычищать его из ответа постфактум.
+### Requirement: Plain text in displayed LLM text
+All prompts whose reply is shown to the user (agent, changelog-digest, etc decisions) SHALL explicitly require plain text without markdown markup from the model. aimerge SHALL NOT render markdown and SHALL NOT clean it from the reply after the fact.
 
-#### Scenario: Директива в промпте агента
-- **WHEN** собирается системный промпт агента или changelog-digest
-- **THEN** он содержит требование plain-text-ответа без markdown
+#### Scenario: Directive in the agent prompt
+- **WHEN** the agent or changelog-digest system prompt is assembled
+- **THEN** it contains the requirement of a plain-text reply without markdown
 
-#### Scenario: Markdown всё же вернулся
-- **WHEN** модель проигнорировала директиву и вернула `**bold**`
-- **THEN** текст напечатан как есть, без экранирования и без потери содержимого
+#### Scenario: Markdown came back anyway
+- **WHEN** the model ignored the directive and returned `**bold**`
+- **THEN** the text is printed as is, without escaping and without loss of content
 
-### Requirement: Раскраска emerge сквозь захват вывода
-Поскольку emerge запускается с захваченным stdout и portage в auto-режиме не видит TTY, aimerge SHALL подставлять в команду emerge флаг `--color=y`, когда собственный stdout aimerge поддерживает цвет (TTY, `NO_COLOR` не задана, `TERM != dumb`). Если пользователь явно задал `--color` в аргументах emerge, подстановка не производится. Сам вывод emerge при этом по-прежнему передаётся без изменений.
+### Requirement: Emerge coloring through output capture
+Since emerge is launched with captured stdout and portage in auto mode does not see a TTY, aimerge SHALL insert the `--color=y` flag into the emerge command when its own stdout supports color (TTY, `NO_COLOR` unset, `TERM != dumb`). If the user explicitly set `--color` in emerge arguments, no insertion is made. Emerge's own output is still passed through unchanged.
 
-#### Scenario: Цветной терминал
-- **WHEN** aimerge запускает emerge с цветным stdout и пользователь не задавал `--color`
-- **THEN** команда emerge содержит `--color=y`, и крашеные строки emerge доходят до терминала без изменений
+#### Scenario: Color terminal
+- **WHEN** aimerge runs emerge with colored stdout and the user did not set `--color`
+- **THEN** the emerge command contains `--color=y`, and emerge's colored lines reach the terminal unchanged
 
-#### Scenario: Pipe и NO_COLOR
-- **WHEN** stdout aimerge — pipe или задана `NO_COLOR`
-- **THEN** `--color=y` не подставляется и крашеных строк emerge в выводе нет
+#### Scenario: Pipe and NO_COLOR
+- **WHEN** aimerge stdout is a pipe or `NO_COLOR` is set
+- **THEN** `--color=y` is not inserted and there are no colored emerge lines in the output
 
-#### Scenario: Пользовательский --color не перекрывается
-- **WHEN** пользователь передал `--color=n` (или иное значение) в аргументах emerge
-- **THEN** aimerge передаёт emerge ровно эти аргументы без своей подстановки
+#### Scenario: User --color is not overridden
+- **WHEN** the user passed `--color=n` (or another value) in emerge arguments
+- **THEN** aimerge passes emerge exactly those arguments without its own insertion
 
-### Requirement: Толерантное декодирование вывода emerge
+### Requirement: Tolerant decoding of emerge output
 
-При захвате вывода emerge aimerge SHALL декодировать байты stdout и stderr emerge с политикой «замена вместо падения»: байты, не декодируемые в кодировку консоли, заменяются символом замены, а не прерывают прогон ошибкой декодирования. Текст захвата SHALL не содержать сурогатных символов и SHALL пригодиться для записи в отчёт и передачи в LLM без ошибок кодирования; код возврата emerge возвращается независимо от содержимого вывода.
+When capturing emerge output, aimerge SHALL decode emerge's stdout and stderr bytes with a "replace instead of fail" policy: bytes not decodable to the console encoding are replaced with the replacement character rather than aborting the run with a decoding error. The captured text SHALL contain no surrogate characters and SHALL be usable for writing the report and passing to the LLM without encoding errors; the emerge exit code is returned regardless of the output content.
 
-#### Scenario: Не-UTF-8 в имени файла
-- **WHEN** emerge пишет в захваченный поток сообщение с байтом, не являющимся валидным UTF-8
-- **THEN** вывод продолжается, недекодируемый байт заменён символом замены, прогон завершается штатным кодом возврата emerge
+#### Scenario: Non-UTF-8 in a file name
+- **WHEN** emerge writes to the captured stream a message with a byte that is not valid UTF-8
+- **THEN** the output continues, the undecodable byte is replaced with the replacement character, the run completes with emerge's regular exit code
 
-#### Scenario: Отчёт переживает мусор в выводе
-- **WHEN** сбойный прогон с недекодируемыми байтами доходит до записи отчёта
-- **THEN** отчёт записан полностью, запись не прервана ошибкой кодирования
+#### Scenario: Report survives garbage in the output
+- **WHEN** a failing run with undecodable bytes reaches report writing
+- **THEN** the report is written completely, writing is not aborted by an encoding error
 
-#### Scenario: Валидный вывод не затронут
-- **WHEN** вывод emerge полностью декодируется в кодировку консоли
-- **THEN** текст передаётся без изменений, замен не внесено
+#### Scenario: Valid output is unaffected
+- **WHEN** emerge output fully decodes to the console encoding
+- **THEN** the text is passed unchanged, no replacements introduced
 
-#### Scenario: Passthrough окраски не отменяется
-- **WHEN** ANSI-строки emerge полностью декодируемы в кодировку консоли
-- **THEN** они передаются без изменений — толерантное декодирование не является основанием фильтровать или экранировать вывод
+#### Scenario: Coloring passthrough is not cancelled
+- **WHEN** emerge's ANSI lines fully decode to the console encoding
+- **THEN** they are passed unchanged — tolerant decoding is not a reason to filter or escape the output
 
-### Requirement: Разделение stdout и stderr emerge при захвате
+### Requirement: Separation of emerge stdout and stderr under capture
 
-При запуске emerge с захваченным выводом aimerge SHALL направлять строки stdout emerge в собственный stdout, а строки stderr emerge — в собственный stderr, без изменений байт в байт (включая ANSI-коды emerge). stdout aimerge SHALL содержать только stdout emerge: stderr-строки emerge в нём появляться не SHALL. Для нужд incident и enrichment aimerge SHALL сохранять объединённый буфер обеих сторон; порядок строк из разных потоков в этом буфере не нормируется.
+When running emerge with captured output, aimerge SHALL route emerge's stdout lines to its own stdout and emerge's stderr lines to its own stderr, unchanged byte for byte (including emerge's ANSI codes). aimerge stdout SHALL contain only emerge stdout: emerge stderr lines SHALL NOT appear in it. For incident and enrichment needs aimerge SHALL keep a combined buffer of both sides; the order of lines from different streams in this buffer is not normalized.
 
-#### Scenario: stderr не течёт в stdout
-- **WHEN** emerge в захваченном прогоне пишет различимые строки в stdout и stderr, а stdout aimerge перенаправлен в файл
-- **THEN** в файле только stdout-строки emerge; stderr-строки emerge отсутствуют
+#### Scenario: stderr does not leak into stdout
+- **WHEN** emerge in a captured run writes distinguishable lines to stdout and stderr, and aimerge stdout is redirected to a file
+- **THEN** the file contains only emerge stdout lines; emerge stderr lines are absent
 
-#### Scenario: stderr доходит до stderr
-- **WHEN** emerge пишет предупреждение в stderr при `aimerge -av 1>/dev/null`
-- **THEN** предупреждение видно во stderr aimerge без изменений
+#### Scenario: stderr reaches stderr
+- **WHEN** emerge writes a warning to stderr under `aimerge -av 1>/dev/null`
+- **THEN** the warning is visible in aimerge stderr unchanged
 
-#### Scenario: Буфер для инцидента полный
-- **WHEN** сбойный прогон печатал текст в оба потока emerge
-- **THEN** описание инцидента и enrichment содержат строки обеих сторон, код возврата emerge не изменён
+#### Scenario: Incident buffer is complete
+- **WHEN** a failing run printed text to both emerge streams
+- **THEN** the incident description and enrichment contain lines from both sides, the emerge exit code is unchanged
 
-#### Scenario: ANSI в stderr сохраняется
-- **WHEN** крашеный вывод emerge содержит ANSI-коды в stderr-строках и вывод идёт в цветной TTY
-- **THEN** в stderr aimerge эти ANSI-коды передаются без изменений (окраска — политика console-output в части неэкранируемого вывода emerge)
+#### Scenario: ANSI in stderr is preserved
+- **WHEN** colored emerge output contains ANSI codes in stderr lines and output goes to a color TTY
+- **THEN** those ANSI codes are passed to aimerge stderr unchanged (coloring is console-output policy regarding non-escaped emerge output)
 
-### Requirement: Подсветка блоков выбора решений
-Каждый нумерованный блок выбора решений aimerge (вопрос оператора агенту, меню вариантов
-consent-диалога и gate) SHALL визуально отделяться от окружающего текста: перед строками блока
-печатаются пустая строка и баннер, после блока — пустая строка. В цветном терминале содержимое
-блока SHALL быть окрашено жёлтым, цифры выбора — зелёным. Баннер и пустые строки сохраняются в
-plain-режиме без escape-кодов. Цвета блока фиксированы и не зависят от `llm_colors`.
+### Requirement: Highlighting of decision-choice blocks
 
-#### Scenario: Consent-меню в TTY
-- **WHEN** consent-меню с вариантами показывается в TTY
-- **THEN** баннер и строки вариантов жёлтые, цифры `[1]`, `[2]` зелёные, блок отделён пустой
-  строкой от предшествующего текста
+Each numbered decision-choice block of aimerge (the operator's question to the agent, the consent-
+dialog option menu and the gate) SHALL be visually separated: a blank line and a banner before the
+block's lines, a blank line after. In a color terminal the block's content SHALL be colored
+yellow, the choice digits green. The banner and blank lines are preserved in plain mode without
+escape codes. The block colors do not depend on `llm_colors`.
 
-#### Scenario: Вопрос оператора
-- **WHEN** вопрос с нумерованными опциями печатается оператору в TTY
-- **THEN** строки опций жёлтые, цифры `1.`, `2.` зелёные, текст самого вопроса сохраняет
-  question-цвет из `llm_colors`
+#### Scenario: Consent menu in a TTY
+- **WHEN** the consent menu with options is shown in a TTY
+- **THEN** the banner and option lines are yellow, the digits `[1]`, `[2]` are green, the block is
+  separated by a blank line from the preceding text
 
-#### Scenario: Pipe без кодов
-- **WHEN** меню выбора решений перенаправлен в файл
-- **THEN** баннер и пустые строки-разделители на месте, escape-кодов в файле нет
+#### Scenario: Operator question
+- **WHEN** a question with numbered options is printed to the operator in a TTY
+- **THEN** the option lines are yellow, the digits `1.`, `2.` are green, the question text itself
+  keeps the question color from `llm_colors`
 
-#### Scenario: Конфиг не перекрывает меню
-- **WHEN** меню печатается в TTY при настроенном `llm_colors` с `content=off`
-- **THEN** блок остаётся жёлтым, цифры — зелёными
+#### Scenario: Pipe without codes
+- **WHEN** a decision-choice menu is redirected to a file
+- **THEN** the banner and blank separator lines are in place, there are no escape codes in the file
 
-### Requirement: Цветовая шкала важности типов находок
-Теги типов находок в advisory-отчёте план-триажа (`[{kind}]`) и kind-токены строк находок в
-пост-запусковом дайджесте SHALL окрашиваться фиксированной шкалой: красным — `severity`,
-`dep-conflict`, `conflict`, `empty-update`; жёлтым — `masked`, `dep-required`,
-`config-updating`, `world-file`; цианом — `important`, `warning`; прочие типы — без цвета.
-Окрашивается только токен типа, не текст находки. Шкала конфигурацией не настраивается.
+#### Scenario: Config does not override the menu
+- **WHEN** the menu is printed in a TTY with `llm_colors` configured with `content=off`
+- **THEN** the block stays yellow, the digits — green
 
-#### Scenario: Критичность видна сразу
-- **WHEN** отчёт деградированного плана с находками `[severity]` и `[important]` печатается в TTY
-- **THEN** тег `[severity]` красный, тег `[important]` — циан, важность различима без чтения текста
+### Requirement: Color scale of finding-type importance
+Finding-type tags in the plan-triage advisory report (`[{kind}]`) and kind tokens of finding
+lines in the post-run digest SHALL be colored with a fixed scale: red — `severity`,
+`dep-conflict`, `conflict`, `empty-update`; yellow — `masked`, `dep-required`,
+`config-updating`, `world-file`; cyan — `important`, `warning`; other types — without color.
+Only the type token is colored, not the finding text. The scale is not configurable.
 
-#### Scenario: Токен в дайджесте
-- **WHEN** в пост-запусковом дайджесте печатается находка вида `masked`
-- **THEN** её kind-токен жёлтый, остальной текст строки сохраняет цвет дайджеста
+#### Scenario: Severity is visible at once
+- **WHEN** a degraded-plan report with `[severity]` and `[important]` findings is printed in a TTY
+- **THEN** the `[severity]` tag is red, the `[important]` tag is cyan, importance is distinguishable without reading the text
 
-#### Scenario: Неизвестный тип
-- **WHEN** находка имеет тип, отсутствующий в шкале (например `other`)
-- **THEN** её токен напечатан без цвета, ошибок нет
+#### Scenario: Token in the digest
+- **WHEN** a finding of kind `masked` is printed in the post-run digest
+- **THEN** its kind token is yellow, the rest of the line keeps the digest color
 
-#### Scenario: Отчёт в pipe
-- **WHEN** advisory-отчёт триажа перенаправлен в файл
-- **THEN** теги `[{kind}]` на месте, escape-кодов нет
+#### Scenario: Unknown type
+- **WHEN** a finding has a type missing from the scale (for example `other`)
+- **THEN** its token is printed without color, no errors
+
+#### Scenario: Report in a pipe
+- **WHEN** the triage advisory report is redirected to a file
+- **THEN** the `[{kind}]` tags are in place, no escape codes

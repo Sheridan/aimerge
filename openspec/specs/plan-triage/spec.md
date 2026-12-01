@@ -1,69 +1,91 @@
 # plan-triage Specification
 
 ## Purpose
-Детекция деградированного плана при успешной план-фазе, сохранение полного текста вывода и срезание его в промпт, триаж-вердикт в дайджест-вызове, advisory-отчёт в `--pretend` и отчёт в мутационных режимах.
+Detection of a degraded plan on a successful plan phase, keeping the full output text and slicing
+it into the prompt, the triage verdict in the digest call, the advisory report in `--pretend` and
+the report in mutating modes.
 
 ## Requirements
 
-### Requirement: Детекция деградированного плана при коде 0
-После план-фазы (`--pretend`, в том числе внутреннего pretend для `--ask`) с кодом выхода 0 aimerge SHALL детерминированно сканировать вывод план-фазы на признаки деградации и выносить вердикт «чисто»/«деградировано» без участия LLM. Признаки: строки каналов серьёзности emerge (`!!!`, `WARNING:`, ` * IMPORTANT:`), доказательства структуры проблем (блоки `conflicts with`, `required by`, `masked by:`), и форменные флаги — запрос обновления (`-u`/`-D`/`-N`) при нулевом размере плана. Вердикт и список находок SHALL быть доступны независимо от доступности LLM.
+### Requirement: Degraded plan detection at code 0
+After the plan phase (`--pretend`, including the internal pretend for `--ask`) with exit code 0
+aimerge SHALL deterministically scan the plan-phase output for degradation signs and issue a
+"clean"/"degraded" verdict without any LLM involvement. Signs: emerge severity channel lines
+(`!!!`, `WARNING:`, ` * IMPORTANT:`), evidence of problem structure (`conflicts with`,
+`required by`, `masked by:` blocks), and form flags — an update request (`-u`/`-D`/`-N`) with zero
+plan size. The verdict and the list of findings SHALL be available regardless of LLM availability.
 
-#### Scenario: Пустой план при запросе обновления
-- **WHEN** `aimerge @world -uDN ... -av` завершает план-фазу с `Total: 0 packages` и кодом 0
-- **THEN** вердикт — «деградировано», прогон не считается успешным планом без объяснения
+#### Scenario: Empty plan on an update request
+- **WHEN** `aimerge @world -uDN ... -av` finishes the plan phase with `Total: 0 packages` and code 0
+- **THEN** the verdict is "degraded", the run is not counted as a successful plan without an explanation
 
-#### Scenario: Пропуски с конфликтами и масками
-- **WHEN** в выводе план-фазы есть `WARNING: ... skipped due to a dependency conflict` или `masked by: ~amd64 keyword`
-- **THEN** каждая такая строка попадает в находки с пакетом-виновником и цитатой доказательства
+#### Scenario: Skips with conflicts and masks
+- **WHEN** the plan-phase output contains `WARNING: ... skipped due to a dependency conflict` or `masked by: ~amd64 keyword`
+- **THEN** each such line becomes a finding with the offending package and a quote of the evidence
 
-#### Scenario: Чистый план
-- **WHEN** план-фаза завершилась кодом 0, маркеры серьёзности и форменные флаги отсутствуют
-- **THEN** вердикт — «чисто», поведение потоков не отличается от текущего
+#### Scenario: Clean plan
+- **WHEN** the plan phase finished with code 0, and severity markers and form flags are absent
+- **THEN** the verdict is "clean", the streams' behaviour does not differ from the current one
 
-#### Scenario: Деградация без LLM
-- **WHEN** endpoint LLM не настроен или вызов дайджеста завершился ошибкой, а план деградирован
-- **THEN** вердикт «деградировано» и отчёт по находкам состоялись, сводка LLM просто отсутствует
+#### Scenario: Degradation without an LLM
+- **WHEN** the LLM endpoint is not configured or the digest call failed, and the plan is degraded
+- **THEN** the "degraded" verdict and the report over the findings still happen, only the LLM summary is missing
 
-### Requirement: Полный текст вывода — артефакт прогона, в промпт — срез
-План-фаза SHALL сохранять полный вывод (stdout+stderr, ANSI снят) файлом в директорию прогона. В промпты LLM SHALL передаваться детерминированный severity-срез: строки каналов серьёзности, прилегающие блоки доказательств, итоговые строки плана; срез капируется фиксированным объёмом (порядка нескольких килобайт) с плашкой усечения, размер промпта не зависит линейно от размера вывода. Агент SHALL получать доступ к полному тексту файловыми инструментами песочницы, а инцидент класса «деградированный план» — ссылку на полный файл, а не усечённый хвост stderr.
+### Requirement: Full output text is a run artifact, the prompt gets a slice
+The plan phase SHALL save the full output (stdout+stderr, ANSI stripped) as a file in the run
+directory. LLM prompts SHALL receive a deterministic severity slice: severity channel lines,
+adjacent evidence blocks, plan summary lines; the slice is capped at a fixed volume (on the order
+of a few kilobytes) with a truncation banner, and the prompt size does not depend linearly on the
+output size. The agent SHALL get access to the full text via sandbox file tools, and a
+"degraded plan" class incident — a reference to the full file, not a truncated stderr tail.
 
-#### Scenario: Большие USE-простыни не попадают в промпт
-- **WHEN** вывод план-фазы содержит сотни пакетных блоков с USE-флагами и несколько строк проблем
-- **THEN** в срез входят строки проблем с доказательствами и итог, строки USE вне блоков проблем в срез не входят, срез помечен капом при переполнении
+#### Scenario: Large USE sheets do not enter the prompt
+- **WHEN** the plan-phase output contains hundreds of package blocks with USE flags and a few problem lines
+- **THEN** the slice contains the problem lines with evidence and the summary, USE lines outside problem blocks are not in the slice, and the slice is marked as capped on overflow
 
-#### Scenario: Агент читает оригинал
-- **WHEN** агент разбора деградированного плана ищет контекст строки `masked by:`
-- **THEN** инструмент поиска по файлам прогона возвращает оригинальные строки из полного текста, включая не попавшие в срез
+#### Scenario: The agent reads the original
+- **WHEN** the degraded-plan analysis agent looks for context around a `masked by:` line
+- **THEN** the file search tool over the run files returns the original lines from the full text, including those that did not make it into the slice
 
-### Requirement: Триаж в дайджест-вызове
-Существующий LLM-вызов сводки плана SHALL получать вместе с дайджестом severity-срез и возвращать наряду со сводкой типизированный список находок (вид проблемы, пакет/атом, доказательство). Схема вывода SHALL валидироваться; при ошибке разбора сводка считается недоступной, детектор и поток не затрагиваются. Новый отдельный LLM-вызов для триажа НЕ вводится.
+### Requirement: Triage in the digest call
+The existing LLM plan-summary call SHALL receive the severity slice together with the digest and
+return, alongside the summary, a typed list of findings (problem kind, package/atom, evidence).
+The output schema SHALL be validated; on a parse error the summary is considered unavailable, and
+the detector and the stream are unaffected. A new separate LLM call for triage is NOT introduced.
 
-#### Scenario: Находки из среза
-- **WHEN** срез содержит конфликт edk2-bin/qemu и маску jemalloc, вызов дайджеста успешен
-- **THEN** ответ содержит сводку и находки, указывающие на `app-container/edk2-bin`/`dev-libs/jemalloc` с цитатами
+#### Scenario: Findings from the slice
+- **WHEN** the slice contains an edk2-bin/qemu conflict and a jemalloc mask, and the digest call succeeds
+- **THEN** the response contains the summary and findings pointing at `app-container/edk2-bin`/`dev-libs/jemalloc` with quotes
 
-#### Scenario: Неконтролируемый вывод модели
-- **WHEN** модель вернула ответ, не разбираемый по схеме
-- **THEN** сводка опущена как сегодня, детектор деградации и печать находок из детерминированного среза состоялись
+#### Scenario: Uncontrolled model output
+- **WHEN** the model returned a response that does not parse against the schema
+- **THEN** the summary is omitted as today, and the degradation detector and the printing of findings from the deterministic slice still happened
 
-### Requirement: Advisory-отчёт в --pretend
-При вердикте «деградировано» в режиме `--pretend` aimerge SHALL напечатать отчёт: суть каждой находки, какие пакеты НЕ попадут в merge и почему, candidate-действия из белого списка с текстом правок. Отчёт не задаёт вопросов, не исполняет действий, код выхода план-фазы не меняет. Глубокий read-only разбор агентом SHALL запускаться только при вердикте «деградировано»; при «чисто» стоимость план-фазы не отличается от текущей.
+### Requirement: Advisory report in --pretend
+On a "degraded" verdict in `--pretend` mode aimerge SHALL print a report: the gist of each finding,
+which packages will NOT enter the merge and why, candidate actions from the whitelist with the
+edit texts. The report asks no questions, performs no actions, and does not change the plan-phase
+exit code. A deep read-only agent analysis SHALL start only on a "degraded" verdict; on "clean"
+the plan-phase cost does not differ from the current one.
 
-#### Scenario: Живой кейс yazi/jemalloc
-- **WHEN** `aimerge -uDN @world -av` показывает пропуск yazi из-за `>=dev-libs/jemalloc-5.3.1:=`, masked by `~amd64`
-- **THEN** отчёт называет пакет, зависимость, маску и строку-кандидат `=dev-libs/jemalloc-5.4.0-r2 ~amd64` для `package.accept_keywords` с пометкой «исполняется при запуске без -p»
+#### Scenario: Live yazi/jemalloc case
+- **WHEN** `aimerge -uDN @world -av` shows yazi skipped due to `>=dev-libs/jemalloc-5.3.1:=`, masked by `~amd64`
+- **THEN** the report names the package, the dependency, the mask and the candidate line `=dev-libs/jemalloc-5.4.0-r2 ~amd64` for `package.accept_keywords` with a note that it "is applied when running without -p"
 
-#### Scenario: Разбор без вопросов
-- **WHEN** деградированный план обработан в `--pretend`
-- **THEN** за весь запуск не задано ни одного вопроса оператору, файлы системы не изменены
+#### Scenario: Analysis without questions
+- **WHEN** a degraded plan is handled in `--pretend`
+- **THEN** no question is asked to the operator during the entire run, and system files are unchanged
 
-#### Scenario: Без необязательных обещаний
-- **WHEN** в отчёт `--pretend` попадает починка, которую apply-канал текущей версии исполнить не может
-- **THEN** она не входит в список исполняемых действий и описана отдельной строкой отчёта как не исполняемая системой
+#### Scenario: No optional promises
+- **WHEN** a `--pretend` report includes a fix that the current version's apply channel cannot perform
+- **THEN** it is not in the list of executable actions and is described on a separate report line as not executable by the system
 
-### Requirement: Отчёт в мутационных режимах до вопросов
-В режимах без `--pretend` (обычный и `--ask`) при вердикте «деградировано» aimerge SHALL напечатать тот же отчёт сразу после дайджеста план-фазы, до любых вопросов продолжения и до создания точки восстановления. Существующая семантика вопросов, protect и merge в этом изменении сохраняется без изменений.
+### Requirement: Report in mutating modes before questions
+In modes without `--pretend` (plain and `--ask`) on a "degraded" verdict aimerge SHALL print the
+same report immediately after the plan-phase digest, before any continuation questions and before
+the restore point is created. The existing semantics of questions, protect and merge are preserved
+unchanged in this change.
 
-#### Scenario: Деградация при --ask
-- **WHEN** `aimerge -a @world -uDN` получил деградированный план
-- **THEN** сначала показан отчёт о находках, затем задан штатный вопрос продолжения; «y» по-прежнему выполняет merge без каких-либо починок
+#### Scenario: Degradation with --ask
+- **WHEN** `aimerge -a @world -uDN` got a degraded plan
+- **THEN** the findings report is shown first, then the regular continuation question is asked; "y" still performs the merge without any fixes

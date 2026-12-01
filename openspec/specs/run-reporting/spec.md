@@ -1,169 +1,218 @@
 # run-reporting Specification
 
 ## Purpose
-Информационное обогащение работы aimerge: enrich фазы плана (`-p`/`-a` с оценками времени и дайджестом), автоматический doctor на world/system, пост-запусковый дайджест и changelog собранных пакетов.
+Informational enrichment of aimerge's work: enrich for the plan phases (`-p`/`-a` with time
+estimates and a digest), automatic doctor on world/system, the post-run digest and the
+changelog digest of built packages.
 
 ## Requirements
 
-### Requirement: Enrich для pretend/ask
-При флагах `--pretend`/`--ask` aimerge SHALL напечатать штатный вывод emerge без изменений и добавить обогащение: детерминированное ядро (genlop-оценка, распределение плана по уровням риска) и LLM-сводку плана. Строки ядра и текст LLM-сводки SHALL называть уровни риска именами из словаря risk-tiers, а не номерами. Значения ядра печатаются без изменений; при ненастроенном endpoint или сбое LLM сводка SHALL опускаться без прерывания план-фазы. Финальный вопрос о продолжении SHALL задавать aimerge только при `--ask` без `--pretend`.
+### Requirement: Enrich for pretend/ask
+With the `--pretend`/`--ask` flags aimerge SHALL print emerge's regular output unchanged and
+add enrichment: a deterministic core (genlop estimate, the plan distributed over risk
+tiers) and an LLM summary of the plan. Core lines and the LLM summary text SHALL name risk
+tiers by the names from the risk-tiers dictionary, not numbers. Core values are printed
+unchanged; with an unconfigured endpoint or an LLM failure the summary SHALL be omitted
+without interrupting the plan phase. The final continue prompt SHALL be asked by aimerge
+only with `--ask` without `--pretend`.
 
-#### Scenario: Претенд с оценкой
-- **WHEN** выполнено `aimerge -p sys-devel/gcc`
-- **THEN** после списка emerge показаны оценка времени и дайджест изменений
+#### Scenario: Pretend with an estimate
+- **WHEN** `aimerge -p sys-devel/gcc` is run
+- **THEN** after emerge's list, a time estimate and a digest of changes are shown
 
-#### Scenario: Ask с подтверждением
-- **WHEN** выполнено `aimerge -a @world`
-- **THEN** после вывода emerge с обогащением aimerge задал вопрос «Proceed?», при «y» установка продолжилась
+#### Scenario: Ask with a confirmation
+- **WHEN** `aimerge -a @world` is run
+- **THEN** after emerge's output with enrichment aimerge asked "Proceed?", on "y" the
+  installation continued
 
-#### Scenario: LLM-сводка поверх ядра
-- **WHEN** endpoint LLM настроен и план собран
-- **THEN** после строк ядра (распределение по именам тиров, genlop-оценка) показана LLM-сводка, а значения ядра напечатаны без изменений
+#### Scenario: An LLM summary on top of the core
+- **WHEN** the LLM endpoint is configured and the plan is built
+- **THEN** after the core lines (distribution by tier names, genlop estimate) an LLM summary
+  is shown, and the core values are printed unchanged
 
-#### Scenario: Без endpoint — только ядро
-- **WHEN** LLM endpoint не настроен и выполнено `aimerge -p app-editors/vim`
-- **THEN** показано детерминированное ядро, LLM-блок отсутствует, предупреждений нет, вопрос о продолжении задан штатно
+#### Scenario: Without an endpoint — only the core
+- **WHEN** the LLM endpoint is not configured and `aimerge -p app-editors/vim` is run
+- **THEN** the deterministic core is shown, the LLM block is absent, there are no warnings,
+  the continue prompt is asked as usual
 
-#### Scenario: Сбой LLM не рвёт план
-- **WHEN** LLM-вызов сводки завершился ошибкой или таймаутом
-- **THEN** показаны строки ядра, план-фаза продолжается, вопрос «Proceed?» задан
+#### Scenario: An LLM failure does not break the plan
+- **WHEN** the LLM summary call finished with an error or a timeout
+- **THEN** the core lines are shown, the plan phase continues, "Proceed?" is asked
 
-#### Scenario: Ask с pretend не спрашивает
-- **WHEN** выполнено `aimerge -a -p @world`
-- **THEN** показан обогащённый pretend-вывод, вопрос не задан, install-прогон не выполнялся
+#### Scenario: Ask with pretend does not ask
+- **WHEN** `aimerge -a -p @world` is run
+- **THEN** the enriched pretend output is shown, no question is asked, no install run was
+  performed
 
-#### Scenario: Severity-срез доходит до модели
-- **WHEN** план-фаза оставила severity-строки в своём выводе (спека plan-triage)
-- **THEN** они входят во вход LLM-сводки, а не только в детерминированное ядро
+#### Scenario: The severity slice reaches the model
+- **WHEN** the plan phase left severity lines in its output (spec plan-triage)
+- **THEN** they are part of the LLM summary's input, not only of the deterministic core
 
-#### Scenario: Сводка по деградированному плану
-- **WHEN** план-фаза вернула `Total: 0 packages` при запросе обновления с пропусками (конфликт, маска)
-- **THEN** LLM-сводка поимённо перечисляет пропущенные пакеты и причину каждого пропуска вместо «No packages are listed in the plan»
+#### Scenario: A summary of a degraded plan
+- **WHEN** the plan phase returned `Total: 0 packages` for an update request with skips
+  (conflict, mask)
+- **THEN** the LLM summary names the skipped packages and the reason for each skip instead
+  of "No packages are listed in the plan"
 
-#### Scenario: Уровни в дайджесте названы словами
-- **WHEN** план содержит пакеты уровней `boot` и `rest`
-- **THEN** строки распределения озаглавлены этими именами, номер уровня в строке отсутствует
+#### Scenario: Tiers in the digest are named in words
+- **WHEN** the plan contains packages of the `boot` and `rest` tiers
+- **THEN** the distribution lines are headed by these names, no tier number appears in the
+  line
 
-### Requirement: Автоматический doctor
-При сборке world/system или массовом world-апдейте aimerge SHALL автоматически выполнить preflight: dry-run резолвера, риск-тирование merge-листа, предупреждения о критичных пакетах и суммарную оценку времени; предупреждения SHALL называть уровень риска именем. Preflight выполняется в любом режиме запуска — включая обычный запуск без `--pretend`/`--ask`, до начала слияний; отдельной командой doctor не является.
+### Requirement: Automatic doctor
+When building world/system or doing a bulk world update aimerge SHALL automatically run a
+preflight: a resolver dry-run, risk-tiering of the merge list, warnings about critical
+packages and a total time estimate; warnings SHALL name the risk tier by name. The preflight
+runs in any launch mode — including a plain launch without `--pretend`/`--ask`, before
+merges begin; it is not a separate doctor command.
 
-#### Scenario: Док на world
-- **WHEN** запущен `aimerge -uDN @world` с пакетом уровня `boot` в плане
-- **THEN** до начала слияний показан doctor-отчёт с предупреждением, в котором уровень назван `boot`
+#### Scenario: Doctor on world
+- **WHEN** `aimerge -uDN @world` is started with a `boot`-tier package in the plan
+- **THEN** before merges begin a doctor report is shown with a warning in which the tier is
+  named `boot`
 
-#### Scenario: Обычный запуск без флагов
-- **WHEN** запущен `aimerge -uDN @world` без `--pretend`/`--ask`
-- **THEN** doctor-отчёт показан до подтверждения и начала merge, stdout содержит только вывод emerge
+#### Scenario: Plain launch without flags
+- **WHEN** `aimerge -uDN @world` is started without `--pretend`/`--ask`
+- **THEN** the doctor report is shown before the confirmation and the start of merging,
+  stdout contains only emerge's output
 
-#### Scenario: Одиночный rest-tier пакет
-- **WHEN** запущен `aimerge app-editors/vim`
-- **THEN** doctor-отчёт не показывается
+#### Scenario: A single rest-tier package
+- **WHEN** `aimerge app-editors/vim` is started
+- **THEN** the doctor report is not shown
 
-### Requirement: Пост-запусковый дайджест
-При включённой опции конфига aimerge SHALL после завершения показать дайджест: что собрано/установлено и какие действия выполнил агент. Дайджест SHALL указывать, где лежат обоснования уровней разобранных пакетов, если они собирались в этом прогоне.
+### Requirement: Post-run digest
+With the config option enabled aimerge SHALL show a digest after completion: what was
+built/installed and what actions the agent performed. The digest SHALL indicate where the
+level justifications of analyzed packages are kept, if they were collected in this run.
 
-#### Scenario: Дайджест есть
-- **WHEN** опция дайджеста включена и запуск изменил 5 пакетов с одним вмешательством агента
-- **THEN** показан дайджест из 5 пакетов и описание вмешательства
+#### Scenario: The digest is shown
+- **WHEN** the digest option is enabled and the run changed 5 packages with one agent
+  intervention
+- **THEN** a digest of 5 packages and a description of the intervention are shown
 
-#### Scenario: Обоснования рядом
-- **WHEN** дайджест показывает разобранные по уровням пакеты
-- **THEN** в нём назван путь к файлу обоснований этих уровней
+#### Scenario: Justifications nearby
+- **WHEN** the digest shows packages analyzed by tier
+- **THEN** it names the path to the file with the justifications of those levels
 
-### Requirement: Changelog-дайджест собранных пакетов
+### Requirement: Changelog digest of built packages
 
-При включённой опции aimerge SHALL для собранных пакетов извлекать changelog из локальных источников (news, GLESA, диффы USE) и внешних: release-changelog GitHub/аналогов, коммиты и merge-записи git-репозитория проекта; LLM SHALL отбирать самое важное и заметное. Дайджест SHALL печататься plain text и сохраняться в отчёт соответствующего прогона; ручной вызов `--changelog` SHALL оставаться работоспособным.
+With the option enabled aimerge SHALL, for built packages, extract the changelog from local
+sources (news, GLESA, USE diffs) and external ones: release changelogs on GitHub/analogues,
+commits and merge records of the project's git repository; the LLM SHALL pick the most
+important and notable items. The digest SHALL be printed as plain text and saved in the
+report of the corresponding run; the manual invocation `--changelog` SHALL remain
+functional.
 
-#### Scenario: Changelog с релизов
-- **WHEN** у пакета есть GitHub-релизы и опция включена
-- **THEN** changelog-дайджест содержит ключевые изменения между старой и новой версиями
+#### Scenario: Changelog from releases
+- **WHEN** a package has GitHub releases and the option is enabled
+- **THEN** the changelog digest contains the key changes between the old and the new version
 
-#### Scenario: Источник недоступен
-- **WHEN** у пакета нет доступного changelog-источника
-- **THEN** в дайджесте указано отсутствие changelog, ошибка не генерируется
+#### Scenario: Source unavailable
+- **WHEN** a package has no available changelog source
+- **THEN** the digest states the absence of a changelog, no error is raised
 
-#### Scenario: Дайджест в отчёте прогона
-- **WHEN** changelog-дайджест построен в ходе прогона
-- **THEN** текст дайджеста сохранён в отчёте этого прогона наряду с прочими его данными
+#### Scenario: Digest in the run report
+- **WHEN** a changelog digest is built during a run
+- **THEN** the digest text is saved in that run's report alongside its other data
 
-### Requirement: Автоматический changelog-дайджест после прогона
+### Requirement: Automatic changelog digest after a run
 
-После успешного прогона, в котором были собранные пакеты, при включённой опции `changelog_digest` aimerge SHALL автоматически построить и напечатать changelog-дайджест этих пакетов и сохранить его в отчёт прогона; при ненастроенном LLM endpoint дайджест SHALL деградировать до сырого перечня собранных событий; при выключенной опции автоматический changelog-дайджест SHALL не выполняться и не создавать сетевых обращений.
+After a successful run in which packages were built, with the `changelog_digest` option
+enabled, aimerge SHALL automatically build and print the changelog digest of those packages
+and save it in the run report; with an unconfigured LLM endpoint the digest SHALL degrade to
+a raw list of the collected events; with the option disabled the automatic changelog digest
+SHALL NOT run and SHALL NOT create network accesses.
 
-#### Scenario: Автовызов после обновления
-- **WHEN** опция `changelog_digest` включена и `aimerge -uDN @world` завершился успешно
-- **THEN** после дайджеста прогона напечатан changelog-дайджест, отдельная команда не требовалась
+#### Scenario: Automatic invocation after an update
+- **WHEN** the `changelog_digest` option is enabled and `aimerge -uDN @world` finished
+  successfully
+- **THEN** after the run digest a changelog digest is printed, no separate command was
+  needed
 
-#### Scenario: По умолчанию тихо
-- **WHEN** опция `changelog_digest` не настроена и прогон завершился успешно
-- **THEN** changelog-дайджест не строится, внешних обращений нет, вывод прогона не изменился
+#### Scenario: Quiet by default
+- **WHEN** the `changelog_digest` option is not configured and the run finished
+  successfully
+- **THEN** no changelog digest is built, there are no external accesses, the run's output
+  is unchanged
 
-#### Scenario: Без endpoint — сырой перечень
-- **WHEN** опция включена, LLM endpoint не настроен и прогон успешно собран
-- **THEN** напечатан сырой перечень доступных changelog-событий без LLM-отбора, без ошибки
+#### Scenario: Without an endpoint — a raw list
+- **WHEN** the option is enabled, the LLM endpoint is not configured and the run built
+  successfully
+- **THEN** a raw list of available changelog events is printed without LLM selection,
+  without an error
 
-#### Scenario: Сбой дайджеста не портит прогон
-- **WHEN** при построении changelog-дайджеста произошло необработанное исключение
-- **THEN** код возврата прогона не изменился, в stderr напечатано предупреждение
+#### Scenario: A digest failure does not spoil the run
+- **WHEN** an unhandled exception occurred while building the changelog digest
+- **THEN** the run's exit code is unchanged, a warning is printed to stderr
 
-### Requirement: Очередь плана — реально запланированные к merge пакеты
+### Requirement: Plan queue — packages actually scheduled for merge
 
-aimerge SHALL строить merge-очередь из вывода `--pretend` при любых флагах статуса в
-скобке строки ebuild (`~`, `*`, `-` и впредь). Fallback-резолвер SHALL вызываться с теми же
-argv пользователя, что получил emerge (без `--nodeps`), и давать ровно пакеты,
-запланированные к merge, — тот же список, что показал бы `emerge -p` с этими argv. Пустая
-очередь SHALL фиксироваться только когда мержить нечего; при недоступном резолвере очередь
-недоступна, а не пуста.
+aimerge SHALL build the merge queue from `--pretend` output for any status letters in
+the ebuild line's bracket (`~`, `*`, `-` and onwards). The fallback resolver SHALL be called
+with the same user argv that emerge received (without `--nodeps`), and yield exactly the
+packages scheduled for merge — the same list that `emerge -p` would show with those argv. An
+empty queue SHALL be recorded only when there is nothing to merge; with an unavailable
+resolver the queue is unavailable, not empty.
 
-#### Scenario: Обновления с флагами статуса попадают в очередь
+#### Scenario: Updates with status letters reach the queue
 
-- **WHEN** pretend-вывод содержит `[ebuild     U ~] dev-libs/jemalloc-5.4.0-r2  USE=...` и
+- **WHEN** the pretend output contains
+  `[ebuild     U ~] dev-libs/jemalloc-5.4.0-r2  USE=...` and
   `[ebuild     U ~] app-misc/yazi-26.9.1`
-- **THEN** очередь плана — ровно эти два пакета; digest и consent-меню показывают 2 пакета,
-  а не «0 package(s)»
+- **THEN** the plan queue is exactly these two packages; the digest and consent menu show 2
+  packages, not "0 package(s)"
 
-#### Scenario: Fallback-резолвер даёт тот же список, что pretend
+#### Scenario: The fallback resolver yields the same list as pretend
 
-- **WHEN** pretend-вывод не разобрался и план перестраивается резолвером по тем же argv
-  пользователя
-- **THEN** в очередь попадают только запланированные к merge пакеты (уже установленные
-  зависимости — нет); счётчик совпадает с тем, что показал бы `emerge -p` с этими argv
+- **WHEN** the pretend output did not parse and the plan is rebuilt by the resolver from the
+  same user argv
+- **THEN** the queue contains only packages scheduled for merge (already-installed
+  dependencies — no); the count matches what `emerge -p` would show with those argv
 
-#### Scenario: Недоступный план не притворяется пустым
+#### Scenario: An unavailable plan does not pretend to be empty
 
-- **WHEN** fallback-резолвер не смог построить план (портage недоступен, резолв упал)
-- **THEN** очередь зафиксирована как недоступная (не `0 package(s)`)
+- **WHEN** the fallback resolver could not build a plan (portage unavailable, resolution
+  failed)
+- **THEN** the queue is recorded as unavailable (not `0 package(s)`)
 
-### Requirement: Неразобранные пакеты не становятся предупреждением doctor
-Пакеты, уровень которых получен только из conservative fallback (не были разобраны:
-потолок обращений или недоступная модель), SHALL не перечисляться в doctor-отчёте
-поимённо: отчёт SHALL назвать их число и сказать, что это значение по умолчанию, а не
-находка о каждом из них. Разобранные пакеты критичного уровня SHALL называться по-
-прежнему, и суммарная оценка времени SHALL считать весь план.
+### Requirement: Unanalyzed packages do not become doctor warnings
+Packages whose tier came only from the conservative fallback (were not analyzed:
+call ceiling or an unavailable model) SHALL NOT be listed by name in the doctor report: the
+report SHALL state their number and say that this is a default value, not a finding about
+each of them. Analyzed packages of a critical tier SHALL still be named, and the total time
+estimate SHALL count the whole plan.
 
-#### Scenario: Неразобранные пакеты не кричат каждый за себя
-- **WHEN** из 686 пакетов плана 450 получили `boot` как conservative fallback и 7 пакетов уровня `boot` разобраны
-- **THEN** поимённо названы семь разобранных, остальные свёрнуты в одну строку с их числом и объяснением, что уровень fail-closed, а не предупреждение о каждом пакете
+#### Scenario: Unanalyzed packages do not cry out one by one
+- **WHEN** of 686 plan packages 450 got `boot` as conservative fallback and 7 `boot`-tier
+  packages were analyzed
+- **THEN** the seven analyzed ones are named individually, the rest are collapsed into one
+  line with their count and an explanation that the tier is fail-closed, not a warning about
+  each package
 
-#### Scenario: Предупреждение не пропадает молча
-- **WHEN** в плане нет ни одного разобранного пакета строже `rest`, но есть неразобранные
-- **THEN** отчёт не пуст: он называет число неразобранных пакетов и их уровень — молчание означало бы безопасный план
+#### Scenario: A warning does not disappear silently
+- **WHEN** the plan has no analyzed package stricter than `rest`, but there are unanalyzed
+  ones
+- **THEN** the report is not empty: it names the number of unanalyzed packages and their
+  tier — silence would mean a safe plan
 
-### Requirement: Обоснования уровней — артефакт прогона
-Агрегат ответов классификации SHALL сохраняться самостоятельным файлом рядом с
-прочими артефактами прогона и быть машиночитаемым (JSON). Отчёт прогона и
-changelog-дайджест SHALL ссылаться на этот файл, а не встраивать его целиком. Прогон
-без агрегата (старый прогон, прогон без классификации) SHALL читаться без ошибки и без
-признаков повреждённого отчёта.
+### Requirement: Level justifications as a run artifact
+The aggregate of classification answers SHALL be saved as a standalone file next to
+the other run artifacts and be machine-readable (JSON). The run report and the changelog
+digest SHALL reference this file rather than embed it in full. A run without an aggregate
+(an old run, a run without classification) SHALL be readable without an error and without
+signs of a corrupted report.
 
-#### Scenario: Агрегат переживает прогон
-- **WHEN** прогон с классификацией завершён
-- **THEN** в каталоге прогона лежит JSON-файл обоснований уровней, читаемый независимо от состояния прогона
+#### Scenario: The aggregate survives the run
+- **WHEN** a run with classification has finished
+- **THEN** the level justifications JSON file lies in the run directory, readable
+  independently of the run's state
 
-#### Scenario: Отчёт ссылается, а не пересказывает
-- **WHEN** сформирован отчёт прогона и changelog-дайджест
-- **THEN** оба указывают путь к файлу обоснований; полный текст обоснований не продублирован в отчёте
+#### Scenario: The report references, not retells
+- **WHEN** the run report and the changelog digest are formed
+- **THEN** both point to the path of the justifications file; the full justification text is
+  not duplicated in the report
 
-#### Scenario: Старый прогон читается
-- **WHEN** открыт отчёт прогона, записанного до появления файла обоснований
-- **THEN** отчёт показан, отсутствующий файл не ошибка и не изменённый код возврата
+#### Scenario: An old run reads
+- **WHEN** the report of a run recorded before the justifications file existed is opened
+- **THEN** the report is shown, the missing file is not an error and does not change the
+  exit code

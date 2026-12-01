@@ -1,100 +1,100 @@
 # system-rollback Specification
 
 ## Purpose
-Механизмы возврата системы в рабочее состояние после неудачной установки: снапшот снапшот-ФС (один на запуск, по триггеру tier) и fallback-архив файлов устанавливаемой версии пакета с системным конфигом.
+Mechanisms to return the system to a working state after a failed installation: a snapshot-filesystem snapshot (one per run, by the tier trigger) and a fallback archive of the files of the installed version of the package together with the system config.
 
 ## Requirements
 
-### Requirement: Триггер защиты перед установкой
-aimerge SHALL создавать точку восстановления перед первым merge только если в merge-очереди есть хотя бы один пакет tier 1–4; для очередей только из rest-tier точки восстановления не создаются. Требование действует в любом режиме запуска — включая обычный запуск без `--pretend`/`--ask`; если состав очереди по тирам определить не удалось, aimerge SHALL считать, что защищаемые пакеты в очереди есть.
+### Requirement: Protection trigger before installation
+aimerge SHALL create a restore point before the first merge only if the merge queue contains at least one tier 1–4 package; for queues of only rest-tier packages no restore points are created. The requirement applies in any run mode — including a plain run without `--pretend`/`--ask`; if the queue composition by tier cannot be determined, aimerge SHALL assume that protected packages are present in the queue.
 
-#### Scenario: Очередь с критичным пакетом
-- **WHEN** в очереди есть пакет tier 3
-- **THEN** перед первым merge создана точка восстановления
+#### Scenario: Queue with a critical package
+- **WHEN** the queue contains a tier 3 package
+- **THEN** a restore point is created before the first merge
 
-#### Scenario: Очередь только из rest-tier
-- **WHEN** все пакеты очереди относятся к tier 5
-- **THEN** точка восстановления не создаётся
+#### Scenario: Queue of only rest-tier packages
+- **WHEN** all queue packages belong to tier 5
+- **THEN** no restore point is created
 
-#### Scenario: Обычный запуск критичного пакета
-- **WHEN** выполнено `aimerge sys-libs/glibc` без `--pretend` и `--ask` и оператор подтвердил merge штатным вопросом emerge
-- **THEN** точка восстановления создана до начала merge
+#### Scenario: Plain run of a critical package
+- **WHEN** `aimerge sys-libs/glibc` is run without `--pretend` and `--ask` and the operator confirmed the merge via the stock emerge question
+- **THEN** the restore point is created before the merge begins
 
-#### Scenario: Тиры недоступны
-- **WHEN** классификация плана не удалась, но мутационный прогон продолжается
-- **THEN** попытка создать точку восстановления выполнена; при её неудаче merge заблокирован по правилам отсутствующей точки восстановления
+#### Scenario: Tiers unavailable
+- **WHEN** plan classification failed, but the mutating run continues
+- **THEN** an attempt to create a restore point is made; if it fails the merge is blocked by the rules for a missing restore point
 
-#### Scenario: Merge не состоялся
-- **WHEN** точка восстановления создана, но оператор отклонил merge (ответ «N»)
-- **THEN** созданная точка удалена, система не изменена
+#### Scenario: The merge did not happen
+- **WHEN** the restore point is created, but the operator declined the merge (an "N" reply)
+- **THEN** the created point is deleted, the system is unchanged
 
-### Requirement: Один снапшот на запуск
-При поддержке файловой системой снапшотов (btrfs и аналогичные, авто-детект) aimerge SHALL создать ровно один снапшот за запуск aimerge перед первым merge и SHALL удалить его после успешного завершения запуска.
+### Requirement: One snapshot per run
+When the filesystem supports snapshots (btrfs and similar, auto-detected) aimerge SHALL create exactly one snapshot per aimerge run before the first merge and SHALL delete it after the run completes successfully.
 
-#### Scenario: Успешный запуск удаляет снапшот
-- **WHEN** запуск с created-снапшотом завершился успехом
-- **THEN** снапшот удалён
+#### Scenario: A successful run deletes the snapshot
+- **WHEN** a run with a created snapshot finished successfully
+- **THEN** the snapshot is deleted
 
-#### Scenario: Отсутствие поддержки снапшотов
-- **WHEN** корневая ФС не поддерживает снапшоты
-- **THEN** применяется fallback-архив вместо снапшота
+#### Scenario: Missing snapshot support
+- **WHEN** the root filesystem does not support snapshots
+- **THEN** the fallback archive is used instead of a snapshot
 
-### Requirement: Fallback-архив
-При отсутствии снапшот-ФС aimerge SHALL архивировать файлы устанавливаемой (заменяемой) версии пакета согласно CONTENTS и соответствующие системные конфигурационные файлы; пользовательские данные архивироваться и восстанавливаться не SHALL.
+### Requirement: Fallback archive
+Without a snapshot filesystem aimerge SHALL archive the files of the installed (replaced) version of the package according to CONTENTS and the corresponding system configuration files; user data SHALL NOT be archived or restored.
 
-#### Scenario: Архив на ext4
-- **WHEN** пакет tier 1 устанавливается на корень ext4
-- **THEN** файлы заменяемой версии по CONTENTS и её системный конфиг помещены в архив до merge
+#### Scenario: Archive on ext4
+- **WHEN** a tier 1 package is installed onto an ext4 root
+- **THEN** the replaced version's files per CONTENTS and its system config are placed into the archive before the merge
 
-### Requirement: Откат по решению пользователя
-Восстановление из снапшота или архива SHALL выполняться только по явному решению пользователя (или автономно при флаге ответственности), после показа разбора последствий отката. Канал отката SHALL быть достижим и как отдельный режим — собственный флаг `--rollback` без запуска emerge; предложение отката после неудачной установки поступает в любом режиме запуска с сохранённой точкой восстановления.
+### Requirement: Rollback by user decision
+Restoring from a snapshot or archive SHALL be performed only by an explicit user decision (or autonomously with the responsibility flag), after showing an analysis of the rollback's consequences. The rollback channel SHALL also be reachable as a separate mode — the own flag `--rollback` without running emerge; a rollback proposal after a failed installation is offered in any run mode with a preserved restore point.
 
-#### Scenario: Неудачная установка критичного пакета
-- **WHEN** установка пакета tier 1 привела к неработающему состоянию и есть снапшот
-- **THEN** пользователю предложен откат с разбором последствий и выполнен только после подтверждения
+#### Scenario: Failed installation of a critical package
+- **WHEN** installing a tier 1 package led to a broken state and a snapshot exists
+- **THEN** the user is offered a rollback with an analysis of consequences, performed only after confirmation
 
-#### Scenario: Отклонённое предложение сохраняет артефакты
-- **WHEN** пользователь ответил отказом на предложение отката
-- **THEN** система не изменена, снапшот/архив сохранены
+#### Scenario: A declined proposal preserves artifacts
+- **WHEN** the user declined the rollback proposal
+- **THEN** the system is unchanged, the snapshot/archive are preserved
 
-#### Scenario: Режим восстановления
-- **WHEN** выполнено `aimerge --rollback`
-- **THEN** показаны доступные точки восстановления с временем и содержимым очереди; выбранный снимок восстановлен только после подтверждения; emerge не запускался
+#### Scenario: Recovery mode
+- **WHEN** `aimerge --rollback` is run
+- **THEN** the available restore points are shown with their time and queue contents; the selected snapshot is restored only after confirmation; emerge was not run
 
-#### Scenario: Неинтерактивный режим без флага ответственности
-- **WHEN** `aimerge --rollback` выполнен без TTY и без флага ответственности
-- **THEN** ничего не восстановлено, показаны отказ и ручная инструкция
+#### Scenario: Non-interactive mode without the responsibility flag
+- **WHEN** `aimerge --rollback` is run without a TTY and without the responsibility flag
+- **THEN** nothing is restored, a refusal and a manual instruction are shown
 
-#### Scenario: Автономный откат при флаге ответственности
-- **WHEN** сбой очереди tier≤4 с сохранённой точкой восстановления и включённый флаг ответственности
-- **THEN** откат исполнен автономно и задокументирован в журнале запуска
+#### Scenario: Autonomous rollback with the responsibility flag
+- **WHEN** a tier≤4 queue failure with a preserved restore point and the responsibility flag enabled
+- **THEN** the rollback is executed autonomously and documented in the run journal
 
-### Requirement: Недоступный онлайн-откат
-Если откат требует перезагрузки или внешних носителей (например, корневой подтом), aimerge SHALL сохранить снапшот/архив до явного подтверждения пользователем и выдать понятную инструкцию восстановления — в том же канале (предложение после сбоя, режим `--rollback`), явно сообщая, что система не изменена.
+### Requirement: Online rollback unavailable
+If a rollback requires a reboot or external media (e.g. a root subvolume), aimerge SHALL preserve the snapshot/archive until the user explicitly confirms and issue a clear recovery instruction — in the same channel (the proposal after a failure, the `--rollback` mode), explicitly stating that the system is unchanged.
 
-#### Scenario: Откат root-подрево
-- **WHEN** восстановление снапшота невозможно без перезагрузки
-- **THEN** снапшот не удалён, пользователю показана пошаговая инструкция восстановления
+#### Scenario: Rolling back the root subvolume
+- **WHEN** restoring the snapshot is impossible without a reboot
+- **THEN** the snapshot is not deleted, the user is shown a step-by-step recovery instruction
 
-#### Scenario: Офлайн-случай из режима восстановления
-- **WHEN** `aimerge --rollback` выбран снимок, требующий офлайн-восстановления
-- **THEN** показана пошаговая инструкция, артефакты сохранены, файловая система не изменена
+#### Scenario: Offline case from the recovery mode
+- **WHEN** `aimerge --rollback` selected a snapshot requiring offline recovery
+- **THEN** a step-by-step instruction is shown, the artifacts are preserved, the filesystem is unchanged
 
-### Requirement: Контракт точки восстановления в интерактивном согласии
-В интерактивном запуске aimerge SHALL показывать контракт точки восстановления до её создания — блоком внутри consent-диалога (спека consent-dialogue): механизм защиты (снапшот снапшот-ФС или архив файлов из vdb-CONTENTS), точный путь, не сохраняемые директории, способ отката для фактического вида точки (для снапшота — честная строка, что онлайн-восстановление невозможно и `aimerge --rollback` напечатает шаги rescue-mode; для архива — что `aimerge --rollback` восстановит онлайн), и факт автоматического удаления точки после успешного merge. Те же путь и команды (`aimerge --rollback`, `aimerge --resume`) SHALL печататься при успешном завершении и при прерванном завершении прогона, чтобы инструкция пережила гибель сессии.
+### Requirement: Restore point contract in interactive consent
+In an interactive run aimerge SHALL show the restore point contract before it is created — as a block inside the consent dialogue (the consent-dialogue spec): the protection mechanism (a snapshot-filesystem snapshot or an archive of files from vdb-CONTENTS), the exact path, directories not preserved, the rollback method for the actual kind of point (for a snapshot — an honest line that online recovery is impossible and `aimerge --rollback` will print rescue-mode steps; for an archive — that `aimerge --rollback` will restore online), and the fact that the point is deleted automatically after a successful merge. The same path and commands (`aimerge --rollback`, `aimerge --resume`) SHALL be printed on successful completion and on an interrupted completion of the run, so the instruction survives the death of the session.
 
-#### Scenario: Btrfs честно про откат
-- **WHEN** consent-блок печатается для очереди tier≤4 на btrfs-корне
-- **THEN** блок содержит путь снапшота, не сохраняемые директории и формулировку про rescue-инструкцию вместо обещания отката одной командой
+#### Scenario: Btrfs is honest about rollback
+- **WHEN** the consent block is printed for a tier≤4 queue on a btrfs root
+- **THEN** the block contains the snapshot path, the directories not preserved and wording about a rescue instruction instead of a one-command rollback promise
 
-#### Scenario: Архив восстанавливается онлайн
-- **WHEN** контракт печатается для точки вида «архив»
-- **THEN** блок указывает путь архива и что `aimerge --rollback` восстановит файлы без перезагрузки
+#### Scenario: The archive restores online
+- **WHEN** the contract is printed for an archive-type point
+- **THEN** the block states the archive path and that `aimerge --rollback` will restore the files without a reboot
 
-#### Scenario: Автоудаление disclosed
-- **WHEN** оператор читает контракт до согласия
-- **THEN** в блоке сказано, что после успешного merge точка удаляется и откатить «успешное, но разонравившееся» ею нельзя
+#### Scenario: Auto-deletion disclosed
+- **WHEN** the operator reads the contract before consenting
+- **THEN** the block states that after a successful merge the point is deleted and cannot be used to roll back a "successful but disliked" outcome
 
-#### Scenario: Инструкций пережила ctrl-c
-- **WHEN** прогон с уже созданной точкой прерван сигналом после согласия
-- **THEN** в выводе напечатаны путь точки и команды `aimerge --rollback` / `aimerge --resume`
+#### Scenario: The instruction survived ctrl-c
+- **WHEN** a run with an already created point is interrupted by a signal after consent
+- **THEN** the output prints the point path and the `aimerge --rollback` / `aimerge --resume` commands

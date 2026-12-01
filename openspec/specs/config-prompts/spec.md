@@ -1,138 +1,159 @@
 # config-prompts Specification
 
 ## Purpose
-Централизованная конфигурация aimerge с дефолтами, OpenAI-совместимый интерфейс LLM с native tool-calling и раскладка промптов-правил, обязательных для исполнения агентом.
+Centralized configuration of aimerge with defaults, an OpenAI-compatible LLM interface with
+native tool-calling, and the layout of rule prompts that are mandatory for the agent to
+follow.
 
 ## Requirements
 
-### Requirement: Конфигурационный файл
-aimerge SHALL читать `/etc/portage/aimerge.json` со схемой: эндпоинт и ключ LLM, `language` (default: auto из локали), `show_digest`, `etc_update_after_build`, `changelog_digest`, `agent.web_access` (default: включено). Опция `llm.reasoning_show` из схемы ИСКЛЮЧЕНА: при её наличии в файле aimerge SHALL проигнорировать ключ с предупреждением, указывающим на флаг `-v`/`--verbose`. Файл SHALL иметь права 0600 root (хранит API-ключ); при более широких правах aimerge SHALL предупреждать.
+### Requirement: Configuration file
 
-#### Scenario: Нет эндпоинта
-- **WHEN** в конфиге не задан LLM-эндпоинт
-- **THEN** aimerge отчётливо сообщил об ошибке конфигурации
+aimerge SHALL read `/etc/portage/aimerge.json` with the schema: the LLM endpoint and key,
+`language` (default: auto from the locale), `show_digest`, `etc_update_after_build`,
+`changelog_digest`, `agent.web_access` (default: enabled). The `llm.reasoning_show` option is
+EXCLUDED: when it is present aimerge SHALL ignore the key with a warning pointing at
+`-v`/`--verbose`. The file SHALL be mode 0600 root (it stores an API key); with wider permissions
+aimerge SHALL warn.
 
-#### Scenario: Широкие права конфига
-- **WHEN** `/etc/portage/aimerge.json` доступен на чтение всем
-- **THEN** aimerge вывел предупреждение о риске утечки ключа
+#### Scenario: No endpoint
+- **WHEN** the config does not set an LLM endpoint
+- **THEN** aimerge clearly reported a configuration error
 
-#### Scenario: Удалённый ключ в конфиге
-- **WHEN** в конфиге присутствует `reasoning_show`
-- **THEN** aimerge продолжил работу, проигнорировав ключ, и вывел предупреждение о том, что вывод рассуждений теперь управляется `-v`/`--verbose`
+#### Scenario: Wide config permissions
+- **WHEN** `/etc/portage/aimerge.json` is readable by everyone
+- **THEN** aimerge printed a warning about the key-leak risk
 
-### Requirement: OpenAI-совместимый интерфейс с tool calling
-Агент SHALL общаться с эндпоинтом через OpenAI-совместимый `/v1/chat/completions` в режиме native tool-calling; поддержка локальных и облачных эндпоинтов одинакова.
+#### Scenario: A removed key in the config
+- **WHEN** `reasoning_show` is present in the config
+- **THEN** aimerge continued working, ignoring the key, and printed a warning that reasoning
+  output is now controlled by `-v`/`--verbose`
+
+### Requirement: OpenAI-compatible interface with tool calling
+The agent SHALL communicate with the endpoint through the OpenAI-compatible
+`/v1/chat/completions` in native tool-calling mode; support for local and cloud endpoints is
+the same.
 
 #### Scenario: Tool call
-- **WHEN** модель вернула `tool_calls`
-- **THEN** aimerge исполнил инструмент (в sandbox) и продолжил диалог с результатом
+- **WHEN** the model returned `tool_calls`
+- **THEN** aimerge executed the tool (in the sandbox) and continued the dialog with the
+  result
 
-### Requirement: Вывод рассуждений
-aimerge SHALL выводить рассуждения модели (поля `reasoning_content`/`reasoning` ответа
-эндпоинта) тогда и только тогда, когда в аргументах команды присутствует emerge-флаг `-v`
-или `--verbose`, включая кластеры коротких опций (`-av`); флаг SHALL передаваться emerge без
-изменений. Обязательность вывода SHALL не зависеть от вида LLM-вызова и числа ответов
-(каждый ход tool-цикла — отдельный ответ). Без `-v` рассуждения выводиться не SHALL.
+### Requirement: Reasoning output
+aimerge SHALL output the model's reasoning (the `reasoning_content`/`reasoning` fields of
+the endpoint's response) if and only if the command arguments contain the emerge flag `-v`
+or `--verbose`, including short-option clusters (`-av`); the flag SHALL be passed to emerge
+unchanged. The output obligation SHALL not depend on the kind of LLM call or the number of
+responses (each tool-cycle turn is a separate response). Without `-v` reasoning SHALL NOT be
+output.
 
-#### Scenario: Рассуждения показаны
-- **WHEN** выполнено `aimerge -av ...` и эндпоинт отдаёт `reasoning_content`
-- **THEN** текст рассуждений показан в консоли и emerge получил `-av` без изменений
+#### Scenario: Reasoning shown
+- **WHEN** `aimerge -av ...` is run and the endpoint returns `reasoning_content`
+- **THEN** the reasoning text is shown in the console and emerge received `-av` unchanged
 
-#### Scenario: Рассуждения вспомогательных вызовов
-- **WHEN** при `-v` состоялся LLM-вызов сводки дайджеста, news, анализа consent-меню,
-  разбора config-файлов или changelog-дайджеста, и эндпоинт отдал `reasoning_content`
-- **THEN** рассуждения этого вызова показаны до или вместе с его основным ответом
+#### Scenario: Reasoning of auxiliary calls
+- **WHEN** with `-v` an LLM call took place for the digest summary, news, consent-menu
+  analysis, config-file analysis or the changelog digest, and the endpoint returned
+  `reasoning_content`
+- **THEN** the reasoning of this call is shown before or together with its main response
 
-#### Scenario: Без дублей в tool-цикле
-- **WHEN** при `-v` agent-петля получила несколько ответов эндпоинта с рассуждениями
-- **THEN** каждый показан ровно один раз, дублированных блоков нет
+#### Scenario: No duplicates in the tool cycle
+- **WHEN** with `-v` the agent loop received several endpoint responses with reasoning
+- **THEN** each is shown exactly once, there are no duplicated blocks
 
-#### Scenario: По умолчанию скрыты
-- **WHEN** выполнено `aimerge -a ...` (без `-v`) и эндпоинт отдаёт `reasoning_content`
-- **THEN** рассуждения в консоли не показаны, основной вывод не затронут
+#### Scenario: Hidden by default
+- **WHEN** `aimerge -a ...` is run (without `-v`) and the endpoint returns `reasoning_content`
+- **THEN** reasoning is not shown in the console, the main output is untouched
 
-### Requirement: Язык ответов
-Язык ответов LLM пользователю SHALL браться из `language`; `auto` SHALL определяться из
-локали, настройка SHALL переопределять auto; значение SHALL нормализоваться к полному
-названию (`ru` → Russian; неизвестное — как есть). Директива языка SHALL входить в каждый
-LLM-вызов с пользовательским выводом, включая вопросы LLM оператору; машинные поля
-аргументов остаются как указаны. В структурных JSON-ответах ключи и коды действий
-остаются англоязычными, human-поля — на целевом языке.
+### Requirement: Response language
+The language of LLM responses to the user SHALL come from `language`; `auto` SHALL be
+determined from the locale, the setting SHALL override auto; the value SHALL normalize to a
+full name (`ru` → Russian; unknown — as is). The language directive SHALL be part of every
+LLM call with user-facing output, including LLM questions to the operator; machine fields
+of arguments stay as specified. In structural JSON responses the keys and action codes stay
+English, human fields are in the target language.
 
-#### Scenario: Auto-язык
-- **WHEN** `language: auto` и LANG=`ru_RU.UTF-8`
-- **THEN** ответы агента на русском
+#### Scenario: Auto language
+- **WHEN** `language: auto` and LANG=`ru_RU.UTF-8`
+- **THEN** the agent answers in Russian
 
-#### Scenario: Явный код языка
-- **WHEN** в конфиге `"language": "ru"`
-- **THEN** во все пользовательские LLM-промпты (разбор инцидента, сводка дайджеста, news,
-  анализ consent-меню, разбор config-файлов, changelog) входит директива с полным
-  названием языка, вывод этих вызовов — на русском
+#### Scenario: An explicit language code
+- **WHEN** the config has `"language": "ru"`
+- **THEN** every user-facing LLM prompt (incident analysis, the digest summary, news,
+  consent-menu analysis, config-file analysis, the changelog) contains a directive with the
+  full language name, the output of these calls is in Russian
 
-#### Scenario: Структурные поля не двигаются
-- **WHEN** разбор config-файлов или анализ consent-меню выполняется при `language: ru`
-- **THEN** JSON-ключи и коды действий остались англоязычными, human-поля ответа — на
-  русском
+#### Scenario: Structural fields do not move
+- **WHEN** config-file analysis or consent-menu analysis runs with `language: ru`
+- **THEN** the JSON keys and action codes stayed English, the response's human fields are
+  in Russian
 
-#### Scenario: Вопрос оператору на языке настройки
-- **WHEN** интерактивный разбор при `language: ru` задаёт вопрос через `ask_operator`
-- **THEN** текст вопроса и формулировки вариантов — на русском, а `key`-значения
-  исполняемых вариантов и команды — без изменений
+#### Scenario: A question to the operator in the configured language
+- **WHEN** interactive analysis with `language: ru` asks a question via `ask_operator`
+- **THEN** the question text and the option wordings are in Russian, while the `key` values
+  of the executable options and the commands are unchanged
 
-#### Scenario: Английский без изменений
-- **WHEN** язык не настроен или `en`
-- **THEN** описание инструмента `ask_operator` и промпты совпадают с прежними побайтно
+#### Scenario: English unchanged
+- **WHEN** no language is configured or `en`
+- **THEN** the `ask_operator` tool description and the prompts match the previous ones byte
+  for byte
 
-### Requirement: Раскладка промптов
-Все промпты и правила, обязательные к исполнению, SHALL храниться в `/usr/share/aimerge/prompts`; сгенерированные системно-зависимые промпты SHALL храниться в `/var/lib/aimerge/prompts`; агент SHALL строго соблюдать правила из обеих директорий.
+### Requirement: Prompt layout
+All prompts and rules that are mandatory to follow SHALL be stored in
+`/usr/share/aimerge/prompts`; generated system-dependent prompts SHALL be stored in
+`/var/lib/aimerge/prompts`; the agent SHALL strictly follow the rules from both directories.
 
-#### Scenario: Правила соблюдены
-- **WHEN** правила запрещают системные изменения вне consent gate
-- **THEN** агент не выполняет такие изменения ни в одном режиме сбора информации
+#### Scenario: Rules followed
+- **WHEN** the rules forbid system changes outside the consent gate
+- **THEN** the agent performs no such changes in any information-gathering mode
 
-### Requirement: Настройка цвета LLM-вывода
-Конфигурационный файл SHALL поддерживать опцию `llm_colors` — палитру блоков пользовательского вывода LLM: отдельно цвет основного текста, рассуждений и строк-вопросов (`QUESTION:`). Допустимы имена базовых цветов терминала и отключение цвета элемента; значения, задающие произвольные escape-последовательности, не допускаются. Нераспознанное значение SHALL откатываться к дефолту с предупреждением, работа продолжается.
+### Requirement: LLM output color configuration
+The configuration file SHALL support the option `llm_colors` — a palette for the LLM
+user-output blocks: separately a color for the main text, the reasoning and the question
+lines (`QUESTION:`). Terminal base color names and disabling an element's color are allowed;
+values that set arbitrary escape sequences are not allowed. An unrecognized value SHALL fall
+back to the default with a warning, work continues.
 
-#### Scenario: Валидная палитра
-- **WHEN** в конфиге `llm_colors` задан корректными именами цветов
-- **THEN** блоки LLM-вывода окрашены этими цветами в TTY
+#### Scenario: A valid palette
+- **WHEN** `llm_colors` is set with valid color names in the config
+- **THEN** the LLM output blocks are colored with these colors in a TTY
 
-#### Scenario: Невалидное имя цвета
-- **WHEN** в `llm_colors` указано нераспознанное имя цвета
-- **THEN** aimerge предупредил о значении, использовал дефолт и продолжил работу
+#### Scenario: An invalid color name
+- **WHEN** an unrecognized color name is given in `llm_colors`
+- **THEN** aimerge warned about the value, used the default and continued working
 
-#### Scenario: Палитра не включает цвет в pipe
-- **WHEN** `llm_colors` задан, но вывод идёт в pipe
-- **THEN** вывод LLM-блоков plain, предупреждений нет
+#### Scenario: The palette does not enable color in a pipe
+- **WHEN** `llm_colors` is set but the output goes to a pipe
+- **THEN** the LLM block output is plain, there are no warnings
 
-### Requirement: Алиасы устаревших ключей конфига
+### Requirement: Deprecated config key aliases
 
-Реализация SHALL следовать канонической схеме конфига (`show_digest`,
-`etc_update_after_build`, `changelog_digest`, вложенный `agent.web_access`); флаги
-дайджестов включены по умолчанию. Устаревшие имена ключей SHALL читаться как алиасы
-соответствующих канонических с предупреждением в stderr, указывающим новое имя; при
-одновременном задании обоих имён SHALL применяться каноническое. Неизвестные ключи
-по-прежнему игнорируются с предупреждением.
+The implementation SHALL follow the canonical config schema (`show_digest`,
+`etc_update_after_build`, `changelog_digest`, nested `agent.web_access`); digest flags are
+enabled by default. Deprecated key names SHALL be read as aliases of the corresponding
+canonical keys with a stderr warning naming the new name; when both names are set at once
+the canonical one SHALL apply. Unknown keys are still ignored with a warning.
 
-#### Scenario: Устаревшее имя в конфиге
+#### Scenario: A deprecated name in the config
 
-- **WHEN** в конфиге задан `post_run_digest: false` и нет `show_digest`
-- **THEN** дайджест после сборки выключен, а aimerge вывел предупреждение, что ключ
-  устарел и вместо него используется `show_digest`
+- **WHEN** the config sets `post_run_digest: false` and there is no `show_digest`
+- **THEN** the post-build digest is off, and aimerge printed a warning that the key is
+  deprecated and `show_digest` is used instead
 
-#### Scenario: Конфликт старого и нового имени
+#### Scenario: A conflict of the old and new name
 
-- **WHEN** в конфиге есть и `etc_update_after_build: false`, и `etc_update_llm: true`
-- **THEN** LLM-разбор после сборки выключен (канонический ключ победил), вывод
-  конфигурационного предупреждения не пуст
+- **WHEN** the config has both `etc_update_after_build: false` and `etc_update_llm: true`
+- **THEN** the post-build LLM analysis is off (the canonical key won), the configuration
+  warning output is not empty
 
-#### Scenario: Плоский web_access
+#### Scenario: Flat web_access
 
-- **WHEN** в конфиге задан плоский `web_access: false` и нет `agent`
-- **THEN** веб-доступ агенту запрещён, aimerge предупредил о переходе на `agent.web_access`
+- **WHEN** the config sets a flat `web_access: false` and there is no `agent`
+- **THEN** web access is denied to the agent, aimerge warned about moving to
+  `agent.web_access`
 
-#### Scenario: Канонические ключи принимаются молча
+#### Scenario: Canonical keys accepted silently
 
-- **WHEN** конфиг использует только `show_digest`, `etc_update_after_build`,
+- **WHEN** the config uses only `show_digest`, `etc_update_after_build`,
   `changelog_digest`, `agent: {"web_access": true}`
-- **THEN** предупреждений о ключах нет, значения применены
+- **THEN** there are no key warnings, the values are applied

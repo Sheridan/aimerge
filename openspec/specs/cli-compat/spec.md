@@ -1,115 +1,115 @@
 # cli-compat Specification
 
 ## Purpose
-Определяет совместимость CLI aimerge со штатным emerge: сквозную передачу флагов и кодов выхода, собственные флаги режимов, перехват pretend/ask и привязку версии проекта к версии portage.
+Defines the compatibility of the aimerge CLI with stock emerge: end-to-end flag and exit-code passthrough, own mode flags, the pretend/ask interception and the binding of the project version to the portage version.
 
 ## Requirements
 
-### Requirement: Passthrough флагов emerge
-aimerge SHALL принимать полный набор опций emerge, передавать их штатному emerge без изменений и завершаться с кодом выхода запущенного emerge.
+### Requirement: Emerge flag passthrough
+aimerge SHALL accept the full set of emerge options, pass them to stock emerge unchanged and exit with the exit code of the emerge it ran.
 
-#### Scenario: Штатный запуск
-- **WHEN** пользователь запускает `aimerge -uDN @world` и все сборки завершаются успешно
-- **THEN** aimerge пробрасывает флаги emerge, печатает его вывод и завершается с кодом 0
+#### Scenario: Stock run
+- **WHEN** the user runs `aimerge -uDN @world` and all builds finish successfully
+- **THEN** aimerge passes the emerge flags through, prints its output and exits with code 0
 
-#### Scenario: Ошибочный флаг
-- **WHEN** пользователь передаёт флаг, неизвестный emerge
-- **THEN** aimerge показывает штатную ошибку emerge и завершается с его кодом ошибки
+#### Scenario: Invalid flag
+- **WHEN** the user passes a flag unknown to emerge
+- **THEN** aimerge shows the stock emerge error and exits with its error code
 
-### Requirement: Собственные флаги aimerge
-aimerge SHALL распознавать собственные флаги `--noninteractive`, `--i-understand-what-i-am-doing-and-take-full-responsibility-for-consequences` (и его короткий псевдоним `--i-understand-the-risks`) и `--changelog` в любой позиции argv по полному точному совпадению (не по префиксу), повтор флага идемпотентен, и НЕ передавать их emerge; остальные аргументы передаются без изменений.
+### Requirement: aimerge's own flags
+aimerge SHALL recognize its own flags `--noninteractive`, `--i-understand-what-i-am-doing-and-take-full-responsibility-for-consequences` (and its short alias `--i-understand-the-risks`) and `--changelog` at any argv position by full exact match (not by prefix), a repeated flag is idempotent, and SHALL NOT pass them to emerge; the remaining arguments are passed unchanged.
 
-#### Scenario: Флаги не видны emerge
-- **WHEN** пользователь запускает `aimerge --noninteractive -uDN @world`
-- **THEN** emerge получает только `-uDN @world`, а aimerge включает неинтерактивный режим
+#### Scenario: Flags invisible to emerge
+- **WHEN** the user runs `aimerge --noninteractive -uDN @world`
+- **THEN** emerge receives only `-uDN @world`, and aimerge enables non-interactive mode
 
-#### Scenario: Полностью unattended
-- **WHEN** переданы оба собственных флага
-- **THEN** aimerge работает без вопросов и применяет решения агента на всех risk-tiers
+#### Scenario: Fully unattended
+- **WHEN** both own flags are passed
+- **THEN** aimerge runs without asking and applies the agent's decisions on all risk-tiers
 
-#### Scenario: Точное совпадение вместо префикса
-- **WHEN** пользователь передаёт аргумент `--noninteractiveX`
-- **THEN** флаг не распознаётся как собственный и передаётся emerge без изменений
+#### Scenario: Exact match instead of a prefix
+- **WHEN** the user passes the argument `--noninteractiveX`
+- **THEN** the flag is not recognized as an own flag and is passed to emerge unchanged
 
-#### Scenario: Псевдоним флага ответственности
-- **WHEN** запущено `aimerge --i-understand-the-risks -uDN @world`
-- **THEN** emerge не получает этот аргумент, а aimerge работает в режиме полной ответственности
+#### Scenario: Responsibility flag alias
+- **WHEN** `aimerge --i-understand-the-risks -uDN @world` is run
+- **THEN** emerge does not receive this argument, and aimerge runs in full-responsibility mode
 
-#### Scenario: Оба имени одного флага
-- **WHEN** переданы и длинный флаг, и его псевдоним
-- **THEN** режим полной ответственности включён однократно, поведение не отличается от одного флага
+#### Scenario: Both names of one flag
+- **WHEN** both the long flag and its alias are passed
+- **THEN** full-responsibility mode is enabled once, the behaviour does not differ from a single flag
 
-### Requirement: Мета-флаги версии и справки
-aimerge SHALL распознавать `--version`/`-V` и `--help` только когда они являются первым аргументом argv: напечатать версию (aimerge и portage) или собственную справку и завершиться, не проверяя совместимость версий и не запуская emerge. В любой другой позиции эти строки SHALL передаваться emerge как обычные аргументы.
+### Requirement: Version and help meta-flags
+aimerge SHALL recognize `--version`/`-V` and `--help` only when they are the first argv argument: print the version (aimerge and portage) or its own help and exit, without checking version compatibility and without running emerge. At any other position these strings SHALL be passed to emerge as ordinary arguments.
 
-#### Scenario: Версия первым аргументом
-- **WHEN** выполнено `aimerge --version`
-- **THEN** напечатаны версии aimerge и portage, emerge не запущен, код выхода 0 (ненулевой — только если portage недоступен)
+#### Scenario: Version as the first argument
+- **WHEN** `aimerge --version` is run
+- **THEN** the aimerge and portage versions are printed, emerge is not run, exit code 0 (non-zero only if portage is unavailable)
 
-#### Scenario: Справка первым аргументом при несовместимом portage
-- **WHEN** выполнено `aimerge --help` и версии portage/aimerge несовместимы
-- **THEN** напечатана справка по собственным флагам aimerge, emerge не запущен, код выхода 0 (гейт совместимости не блокирует справку)
+#### Scenario: Help as the first argument with incompatible portage
+- **WHEN** `aimerge --help` is run and the portage/aimerge versions are incompatible
+- **THEN** help for aimerge's own flags is printed, emerge is not run, exit code 0 (the compatibility gate does not block help)
 
-#### Scenario: Мета-флаг не на первой позиции
-- **WHEN** выполнено `aimerge -p --help`
-- **THEN** `--help` передан штатному emerge как аргумент, собственная справка aimerge не печатается
+#### Scenario: Meta-flag not in the first position
+- **WHEN** `aimerge -p --help` is run
+- **THEN** `--help` is passed to stock emerge as an argument, aimerge's own help is not printed
 
-### Requirement: Возобновление через --resume
-aimerge SHALL распознавать `--resume`: при наличии незавершённого run'а aimerge — продолжить его с сохранённым контекстом, не передавая `--resume` emerge; при отсутствии такого run'а `--resume` SHALL сохраняться в аргументах и передаваться штатному emerge (возобновление merge'а самого emerge), а запуск обрабатывается aimerge как обычный, без возобновления старого run'а.
+### Requirement: Resumption via --resume
+aimerge SHALL recognize `--resume`: when an unfinished aimerge run exists — continue it with the saved context without passing `--resume` to emerge; when no such run exists `--resume` SHALL be kept in the arguments and passed to stock emerge (resuming emerge's own merge), and the run is handled by aimerge as a normal one, without resuming an old run.
 
-#### Scenario: Возобновление run'а aimerge
-- **WHEN** в runs-каталоге есть незавершённый run и выполнено `aimerge --resume ...`
-- **THEN** run продолжается с сохранённого состояния и контекста инцидента, emerge не получает `--resume`
+#### Scenario: Resuming an aimerge run
+- **WHEN** the runs directory contains an unfinished run and `aimerge --resume ...` is run
+- **THEN** the run continues from the saved state and incident context, emerge does not receive `--resume`
 
-#### Scenario: Нет run'а aimerge — passthrough emerge
-- **WHEN** незавершённых run'ов aimerge нет и выполнено `aimerge --resume`
-- **THEN** emerge запущен с `--resume` как есть (штатная семантика emerge); старый run aimerge не возобновляется, вместо этого регистрируется обычный новый run
+#### Scenario: No aimerge run — passthrough to emerge
+- **WHEN** there are no unfinished aimerge runs and `aimerge --resume` is run
+- **THEN** emerge is run with `--resume` as is (stock emerge semantics); the old aimerge run is not resumed, a normal new run is registered instead
 
-### Requirement: Привязка версии к portage
-Версия aimerge SHALL равняться версии portage, на котором он выполняется. При запуске aimerge SHALL проверять, что `major.minor` версии portage равны `major.minor` версии aimerge; при несовпадении — вывести сообщение и завершиться с ненулевым кодом, не выполняя никаких действий emerge. Проверка SHALL не применяться к режимам, которые не запускают emerge и не используют python-API portage: `--version`/`-V`, `--help`, `--changelog`.
+### Requirement: Version tied to portage
+The aimerge version SHALL equal the version of the portage it runs on. At startup aimerge SHALL check that the `major.minor` of the portage version equals the `major.minor` of the aimerge version; on a mismatch — print a message and exit with a non-zero code without performing any emerge actions. The check SHALL NOT apply to modes that neither run emerge nor use the portage python API: `--version`/`-V`, `--help`, `--changelog`.
 
-#### Scenario: Совместимые версии
-- **WHEN** aimerge 3.0.82.2 запущен с portage 3.0.83
-- **THEN** проверка проходит (3.0 == 3.0) и работа продолжается
+#### Scenario: Compatible versions
+- **WHEN** aimerge 3.0.82.2 is run with portage 3.0.83
+- **THEN** the check passes (3.0 == 3.0) and work continues
 
-#### Scenario: Несовместимые версии
-- **WHEN** aimerge 3.0.82.2 запущен с portage 3.1.0
-- **THEN** aimerge выводит сообщение о несовместимости python-API и выходит с ненулевым кодом
+#### Scenario: Incompatible versions
+- **WHEN** aimerge 3.0.82.2 is run with portage 3.1.0
+- **THEN** aimerge prints a python-API incompatibility message and exits with a non-zero code
 
-#### Scenario: Обходят проверку
-- **WHEN** несовместимый portage и выполнено `aimerge --changelog`
-- **THEN** дайджест новостей формируется без запуска emerge, код выхода 0
+#### Scenario: Bypassing the check
+- **WHEN** portage is incompatible and `aimerge --changelog` is run
+- **THEN** the news digest is generated without running emerge, exit code 0
 
-### Requirement: Поддержка только systemd
-aimerge SHALL поддерживать только systemd-системы: рекомендации агента и системные действия SHALL использовать инструменты systemd (systemctl и т.п.) и SHALL не формировать сценарии для openrc. Перед любыми изменениями системы aimerge SHALL проверять init и при не-systemd SHALL отказывать без запуска emerge; режимы без изменений системы (план, дайджест новостей, мета-флаги) работают с предупреждением.
+### Requirement: systemd-only support
+aimerge SHALL support only systemd systems: agent recommendations and system actions SHALL use systemd tools (systemctl etc.) and SHALL NOT produce scenarios for openrc. Before any system changes aimerge SHALL check the init and, on non-systemd, SHALL refuse without starting emerge; modes without system changes (plan, news digest, meta-flags) work with a warning.
 
-#### Scenario: Рекомендация по сервису
-- **WHEN** решение требует перезапуска сервиса
-- **THEN** агент предлагает действие через systemctl, без упоминания openrc-команд
+#### Scenario: Service recommendation
+- **WHEN** a decision requires restarting a service
+- **THEN** the agent proposes an action via systemctl, without mentioning openrc commands
 
-#### Scenario: Host без systemd
-- **WHEN** на OpenRC-хосте выполнено `aimerge app-editors/vim`
-- **THEN** запуск завершён отказом с указанием, что поддерживаются только systemd-системы; emerge не запускался, система не изменена
+#### Scenario: Host without systemd
+- **WHEN** `aimerge app-editors/vim` is run on an OpenRC host
+- **THEN** the run ends with a refusal stating that only systemd systems are supported; emerge was not run, the system is unchanged
 
-#### Scenario: План на не-systemd host
-- **WHEN** на OpenRC-хосте выполнено `aimerge -pNuDN @world`
-- **THEN** показано предупреждение об отсутствии systemd, план сформирован, emerge запущен только в режиме pretend
+#### Scenario: Plan on a non-systemd host
+- **WHEN** `aimerge -pNuDN @world` is run on an OpenRC host
+- **THEN** a warning about the missing systemd is shown, the plan is generated, emerge is run only in pretend mode
 
-#### Scenario: Мета-флаги не требуют systemd
-- **WHEN** на OpenRC-хосте выполнено `aimerge --version`
-- **THEN** версия напечатана, код выхода 0
+#### Scenario: Meta-flags do not require systemd
+- **WHEN** `aimerge --version` is run on an OpenRC host
+- **THEN** the version is printed, exit code 0
 
-### Requirement: Доминирование --pretend над --ask
-При одновременном наличии `--pretend` (включая `-p` и кластеры вида `-ap`) и `--ask`/`--ask-forever` aimerge SHALL отработать только фазу плана: штатный pretend-вывод emerge с обогащением, без вопроса о продолжении, и SHALL NOT запускать merge-прогон; код выхода — код выхода pretend-прогона. Merge-прогон не запускается ни при каком ответе оператора.
+### Requirement: --pretend dominance over --ask
+When both `--pretend` (including `-p` and clusters like `-ap`) and `--ask`/`--ask-forever` are present, aimerge SHALL run only the plan phase: stock emerge pretend output with enrichment, without a question about continuing, and SHALL NOT start a merge run; the exit code is the exit code of the pretend run. A merge run is not started for any operator reply.
 
-#### Scenario: Связка -a -p не устанавливает
-- **WHEN** выполнено `aimerge -a -p app-editors/vim` и оператор готов ответить «y» на любой вопрос
-- **THEN** показан pretend-вывод с обогащением, вопрос «Proceed?» не задан, merge не запускался, код выхода — код pretend-прогона
+#### Scenario: The `-a -p` combination does not install
+- **WHEN** `aimerge -a -p app-editors/vim` is run and the operator is ready to answer "y" to any question
+- **THEN** the enriched pretend output is shown, "Proceed?" is not asked, merge was not run, the exit code is the pretend run's code
 
-#### Scenario: Кластер -ap
-- **WHEN** выполнено `aimerge -ap app-editors/vim`
-- **THEN** запуск ведёт себя как `-a -p`: только фаза плана, без вопроса и без merge
+#### Scenario: The `-ap` cluster
+- **WHEN** `aimerge -ap app-editors/vim` is run
+- **THEN** the run behaves like `-a -p`: only the plan phase, without a question and without a merge
 
-#### Scenario: -a без -p подтверждает и устанавливает
-- **WHEN** выполнено `aimerge -a app-editors/vim` (без `--pretend`) и оператор ответил «y»
-- **THEN** после обогащённого плана задан вопрос «Proceed?» и по «y» выполнен merge-прогон (прежнее поведение)
+#### Scenario: `-a` without `-p` confirms and installs
+- **WHEN** `aimerge -a app-editors/vim` is run (without `--pretend`) and the operator answered "y"
+- **THEN** after the enriched plan "Proceed?" is asked and on "y" a merge run is performed (previous behaviour)

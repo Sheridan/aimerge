@@ -2,88 +2,88 @@
 
 ## Purpose
 
-Определяет установку aimerge средствами Gentoo package manager: содержимое и зависимости
-пакета из ebuild, discoverability prompt-правил после установки, изоляцию сборочной фазы и
-post-install инструктаж администратора.
+Defines installing aimerge by means of the Gentoo package manager: the contents and
+dependencies of the ebuild package, prompt-rules discoverability after installation,
+build-phase isolation and the administrator post-install briefing.
 
 ## Requirements
 
-### Requirement: Установка пакета через portage
-aimerge SHALL быть устанавливаем как `app-portage/aimerge` из ebuild, поставляемого в
-каталоге `packaging/app-portage/aimerge/` репозитория проекта и размещаемого пользователем
-в личном оверлее; исходники пакета SHALL быть доступны для анонимного fetch (без SSH-ключей).
+### Requirement: Package installation via portage
+aimerge SHALL be installable as `app-portage/aimerge` from the ebuild shipped in the
+`packaging/app-portage/aimerge/` directory of the project repository and placed by the user
+in a personal overlay; the package sources SHALL be available for anonymous fetch (no SSH keys).
 
-#### Scenario: Штатная установка
-- **WHEN** пользователь добавил ebuild в личный оверлей, принял live-версию и выполнил `emerge app-portage/aimerge`
-- **THEN** установка завершается кодом 0, бинарь `aimerge` появляется в PATH
+#### Scenario: Standard installation
+- **WHEN** the user added the ebuild to a personal overlay, accepted the live version and ran `emerge app-portage/aimerge`
+- **THEN** the installation completes with code 0, the `aimerge` binary appears in PATH
 
-#### Scenario: Проверка версии после установки
-- **WHEN** сразу после установки выполнить `aimerge --version`
-- **THEN** печатается версия aimerge рядом с версией portage и код выхода 0
+#### Scenario: Version check after installation
+- **WHEN** immediately after installation `aimerge --version` is run
+- **THEN** the aimerge version is printed next to the portage version and exit code 0
 
-#### Scenario: Fetch без учётных данных
-- **WHEN** portage скачивает исходники пакета на машине без SSH-доступа к GitHub
-- **THEN** загрузка проходит успешно (анонимный HTTPS)
+#### Scenario: Fetch without credentials
+- **WHEN** portage downloads the package sources on a machine without SSH access to GitHub
+- **THEN** the download succeeds (anonymous HTTPS)
 
-### Requirement: Discoverability prompt-правил после установки
-Установленный пакет SHALL включать prompt-правила из `prompts/` и находить их без переменной
-окружения и без зависимости от текущей директории; при запуске из checkout проекта правила
-SHALL браться из checkout.
+### Requirement: Prompt-rules discoverability after installation
+The installed package SHALL include the prompt rules from `prompts/` and find them without an
+environment variable and without depending on the current directory; when run from the project
+checkout the rules SHALL be taken from the checkout.
 
-#### Scenario: Запуск вне checkout
-- **WHEN** установленный aimerge запущен из произвольной директории без `AIMERGE_PROMPTS_DIR`
-- **THEN** агент получает полный набор prompt-правил и работает
+#### Scenario: Running outside the checkout
+- **WHEN** the installed aimerge is run from an arbitrary directory without `AIMERGE_PROMPTS_DIR`
+- **THEN** the agent receives the full set of prompt rules and works
 
-#### Scenario: Dev-раскладка не сломана
-- **WHEN** aimerge запущен из checkout репозитория (есть `./prompts/`)
-- **THEN** правила читаются из checkout, поведение разработки не меняется
+#### Scenario: Dev layout not broken
+- **WHEN** aimerge is run from the repository checkout (there is `./prompts/`)
+- **THEN** the rules are read from the checkout, development behaviour does not change
 
-#### Scenario: Правила отсутствуют
-- **WHEN** правила не найдены ни в одном из разрешённых расположений
-- **THEN** aimerge завершается с явной ошибкой, называющей проверенные директории
+#### Scenario: Rules are missing
+- **WHEN** the rules are found in none of the allowed locations
+- **THEN** aimerge exits with an explicit error naming the directories it checked
 
-### Requirement: Рантайм-зависимости пакета
-Пакет SHALL объявлять рантайм-зависимости, достаточные для работы CLI на чистой системе:
-portage (бинарь `emerge` и importable python-модуль `portage`) и `findmnt`; опциональные
-инструменты (снапшоты, оценки времени, git-дайджест) SHALL не блокировать установку.
+### Requirement: Package runtime dependencies
+The package SHALL declare runtime dependencies sufficient for the CLI to work on a clean
+system: portage (the `emerge` binary and the importable python module `portage`) and `findmnt`;
+optional tools (snapshots, time estimates, the git digest) SHALL NOT block installation.
 
-#### Scenario: Импорт portage установленным интерпретатором
-- **WHEN** после установки из окружения, выбранного пакетом, выполнить `import portage`
-- **THEN** импорт succeeds и `portage.VERSION` доступна
+#### Scenario: Importing portage with the installed interpreter
+- **WHEN** after installation, from the environment chosen by the package, `import portage` is run
+- **THEN** the import succeeds and `portage.VERSION` is available
 
-#### Scenario: Отсутствие опциональных инструментов
-- **WHEN** на системе нет btrfs-progs / genlop / git
-- **THEN** установка пакета и запуск `aimerge --version` не зависят от этого
+#### Scenario: Missing optional tools
+- **WHEN** the system lacks btrfs-progs / genlop / git
+- **THEN** package installation and `aimerge --version` do not depend on that
 
-### Requirement: Изоляция сборочной фазы от живого хоста
-Сборка пакета SHALL запускать только unit-тесты (без интеграционного маркера), не требующие
-живого emerge, LLM-эндпоинта или изменения системы; интеграционные тесты в сборочной фазе
-выполняться НЕ SHALL.
+### Requirement: Build-phase isolation from the live host
+Building the package SHALL run only unit tests (without the integration marker) that require
+no live emerge, LLM endpoint or system changes; integration tests in the build phase
+SHALL NOT be run.
 
-#### Scenario: Фаза test в build-песочнице
-- **WHEN** сборочная фаза test запускается в окружении без сети к LLM-эндпоинту
-- **THEN** тестовая фаза завершается успешно на unit-тестах
+#### Scenario: The test phase in the build sandbox
+- **WHEN** the build test phase runs in an environment without network access to the LLM endpoint
+- **THEN** the test phase completes successfully on the unit tests
 
-### Requirement: Дефолтный конфиг при установке
-Пакет SHALL поставлять шаблон конфига и размещать его как
-`/usr/share/aimerge/aimerge.json.default`; если `/etc/portage/aimerge.json`
-отсутствует, установка SHALL создать его из шаблона с правами 0600 root:root.
-Существующий конфиг пользователя изменяться при установке или обновлении НЕ SHALL.
+### Requirement: Default config on installation
+The package SHALL ship a config template and place it as
+`/usr/share/aimerge/aimerge.json.default`; if `/etc/portage/aimerge.json`
+is missing, installation SHALL create it from the template with mode 0600 root:root. An
+existing user config SHALL NOT be changed on installation or update.
 
-#### Scenario: Первая установка
-- **WHEN** `/etc/portage/aimerge.json` на системе отсутствовал и установка завершилась успешно
-- **THEN** файл создан с правами 0600, `aimerge --version` работает сразу,
-  а LLM-вызов при пустом `endpoint` падает с явным сообщением настроить конфиг
+#### Scenario: First installation
+- **WHEN** `/etc/portage/aimerge.json` was missing on the system and the installation succeeded
+- **THEN** the file is created with mode 0600, `aimerge --version` works immediately,
+  and an LLM call with an empty `endpoint` fails with an explicit message to configure the config
 
-#### Scenario: Обновление поверх пользовательского конфига
-- **WHEN** пользователь отредактировал `/etc/portage/aimerge.json` и выполняется reinstall/update
-- **THEN** файл пользователя остаётся неизменным
+#### Scenario: Updating over a user config
+- **WHEN** the user edited `/etc/portage/aimerge.json` and a reinstall/update runs
+- **THEN** the user's file remains unchanged
 
-### Requirement: Post-install инструктаж
-После установки пакет SHALL вывести краткое руководство: расположение и права конфига
-`/etc/portage/aimerge.json` (0600, обязательный `endpoint`), собственные флаги и
-необязательные инструменты для снапшотов/оценок/дайджестов.
+### Requirement: Post-install briefing
+After installation the package SHALL print a short guide: the location and mode of the config
+`/etc/portage/aimerge.json` (0600, mandatory `endpoint`), the own flags and the optional
+tools for snapshots/estimates/digests.
 
-#### Scenario: Сообщение post-install
-- **WHEN** установка пакета завершена успешно
-- **THEN** в выводе emerge присутствует блок инструкций про конфиг и опциональные пакеты
+#### Scenario: The post-install message
+- **WHEN** the package installation completed successfully
+- **THEN** the emerge output contains an instructions block about the config and optional packages

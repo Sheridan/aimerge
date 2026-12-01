@@ -1,465 +1,483 @@
 # risk-tiers Specification
 
 ## Purpose
-Классификация пакетов на пять уровней влияния на работоспособность хоста; решения LLM используются consent gate, триггером снапшотов, автономностью и предупреждениями doctor.
+Classification of packages into five levels of impact on host operability; LLM decisions are
+used by the consent gate, the snapshot trigger, autonomy and doctor warnings.
 
 ## Requirements
 
-### Requirement: Пять risk-tiers
-Каждый пакет из merge-очереди SHALL относиться к одному из пяти уровней, каждый уровень SHALL иметь каноническое имя: 1 — `boot`, способен сделать систему незагружаемой; 2 — `shell`, способен сделать невозможным вход в shell; 3 — `network`, способен нарушить сетевую подсистему и вход по ssh; 4 — `display`, способен сделать невозможным запуск графического окружения; 5 — `rest`, остальные.
-
-#### Scenario: Критичный пакет
-- **WHEN** в очереди присутствует `sys-libs/glibc`
-- **THEN** ему назначен уровень 1 (`boot`)
-
-#### Scenario: Обычное приложение
-- **WHEN** в очереди присутствует `app-editors/vim`
-- **THEN** ему назначен уровень 5 (`rest`)
-
-### Requirement: Классификацию выполняет LLM с кэшем
-Принадлежность пакета к уровню риска SHALL определять LLM на основании снимка хоста о
-пакете (обратные зависимости по установленному дереву и состояние USE-флагов пакета), а
-не одного его имени. Решения SHALL кэшироваться в `/var/lib/aimerge` и переиспользоваться
-без обращения к модели при совпадении ключа записи: пакет, состояние флагов пакета и
-членство в `@system`.
-
-#### Scenario: Кэш переиспользуется
-- **WHEN** пакет уже классифицирован в этом кэше и раскладка его флагов не изменилась
-- **THEN** уровень взят из кэша без обращения к LLM
-
-#### Scenario: Кэш не подменяет другой набор флагов
-- **WHEN** в кэше есть запись для пакета с включённым флагом `systemd`, а план собирается с `systemd` отключённым
-- **THEN** уровень из этой записи не выдан за новый; пакет классифицируется заново
-
-#### Scenario: Объявленное оператором не уходит на разбор
-- **WHEN** пакет объявлен оператором и при этом имеет запись кэша и подошёл бы под прослойку
-- **THEN** применено объявление, ни кэш, ни прослойка, ни модель не участвовали
-### Requirement: Консервативный дефолт
-Если LLM недоступна или классифицировать пакет не удалось, aimerge SHALL считать, что пакет способен повлиять на работоспособность хоста (максимальная осторожность: снапшот, fail-closed в `--noninteractive`).
-
-#### Scenario: Модель недоступна
-- **WHEN** при плане LLM-эндпоинт недоступен
-- **THEN** пакеты считаются потенциально критичными, неинтерактивный режим fail-closed сохранён
-
-### Requirement: Влияние уровня на другие подсистемы
-Назначенный уровень SHALL использоваться: consent gate (строгость обоснования),
-триггером создания снапшота/архива, ограничением автономности в `--noninteractive` и
-предупреждениями doctor. Где правило говорит об уровне набора пакетов (очереди,
-действия варианта), применяется уровень набора — самый строгий в нём, а не наличие в
-наборе пакета уровня `rest`. Обоснование назначенного уровня SHALL быть доступно
-машинно (см. «Ответ классификации образует агрегат прогона»).
-
-#### Scenario: Квота tiers в отчёте плана
-- **WHEN** сформирован план мира с 300 пакетами
-- **THEN** aimerge показывает распределение по tiers до подтверждения запуска
-
-#### Scenario: Автономность смотрит на самый строгий уровень
-- **WHEN** `--noninteractive` решает, можно ли мержить очередь из пакетов уровней `shell`
-  и `rest`
-- **THEN** очередь считается не-rest и автономность не применяется
-
-#### Scenario: У уровня есть обоснование
-- **WHEN** пакету назначен уровень
-- **THEN** рядом с уровнем доступны обоснование и способ получения уровня, а не только сам уровень
-
-### Requirement: Общение об уровне риска идёт по имени
-Любое обращение aimerge к оператору об уровне риска SHALL называть уровень именем, а не номером: дайджест плана, doctor-отчёт, вердикт матрицы автономности с обоснованием, варианты consent-диалога, обоснования отказа, вопрос о продолжении. Модель SHALL получать словарь имён в промпте и SHALL называть уровни именами в сводках и вопросах; имя вне словаря SHALL трактоваться как сбой ответа модели, а не как уровень.
-
-#### Scenario: Дайджест плана называет тиры словами
-- **WHEN** план содержит пакеты уровней 1 и 5 и endpoint LLM настроен
-- **THEN** в строках ядра и в LLM-сводке уровни названы `boot` и `rest`, номеров уровней в этих строках нет
-
-#### Scenario: Модель не выдумывает уровень
-- **WHEN** ответ модели на запрос сводки содержит уровень, которого нет в словаре (например `tier 7` или `critical`)
-- **THEN** ответ трактуется как сбой схемы: enrichment деградирует штатно, выдуманное имя оператору не показывается и в машинные поля не пишется
-
-#### Scenario: Промпты получают словарь из сервиса
-- **WHEN** собран системный промпт агента и промпт классификации пакетов
-- **THEN** оба содержат шкалу уровней из словаря risk-tiers (в промпте классификации — с порядковым номером, потому что ответ модели — число), повторно переписанной шкалы в текстах правил нет
-
-#### Scenario: Отказ матрицы объясняется именем
-- **WHEN** неинтерактивный прогон отказал мутации из-за пакета уровня 2
-- **THEN** в обосновании отказа уровень назван `shell`, номер уровня в этом тексте отсутствует
-
-### Requirement: Ввод оператора принимает имена уровней
-aimerge SHALL распознавать имя уровня в свободном вводе оператора: канонический токен без учёта регистра и дефисов/подчёркиваний, а также локализованный ярлык уровня для текущего языка вывода. Числовое указание уровня SHALL продолжать распознаваться. Нераспознанное слово SHALL НЕ трактоваться как уровень.
-
-#### Scenario: Оператор назвал уровень словом
-- **WHEN** в consent-диалоге оператор ввёл «оставь только rest»
-- **THEN** реплика разобрана как указание на уровень 5, варианты перестроены без запроса «уточните номер»
-
-#### Scenario: Локализованный ярлык понятен
-- **WHEN** язык вывода `ru` и оператор ввёл «сетевой»
-- **THEN** реплика разобрана как указание на уровень `network`
-
-#### Scenario: Число по-прежнему понимается
-- **WHEN** оператор ввёл «тир 1»
-- **THEN** реплика разобрана как указание на уровень `boot`, отказа разбора нет
-
-#### Scenario: Похожее слово — не уровень
-- **WHEN** оператор ввёл «restricted-пакеты обновить» (слово похоже на `rest`, но это собственная формулировка)
-- **THEN** реплика передана на разбор как свободный текст, уровень из неё не извлечён
-
-### Requirement: Порядковый номер остаётся машинным контрактом
-Порядковый номер уровня SHALL оставаться значением машинных контрактов: сравнения строгости (`номер <= 4` для снапшота и матрицы автономности), ключ градиента цвета, поле уровня в кэше тиров и в данных плана. Имя SHALL быть производным от номера единственным источником словаря; собственное настраиваемое имя уровня конфигурацией не предусмотрено.
-
-#### Scenario: Порог снапшота считается по номеру
-- **WHEN** в очереди есть пакет уровня `display`
-- **THEN** точка восстановления создана (сравнение выполнено по номеру уровня 4), хотя тексты называют уровень именем
-
-#### Scenario: Имя нельзя переопределить конфигом
-- **WHEN** в конфигурации есть ключ, задающий собственное имя уровня
-- **THEN** он не принимается как валидная настройка (неизвестный ключ — предупреждение как для прочих неизвестных ключей)
-
-### Requirement: Уровень набора пакетов — самый строгий в нём
-Набор пакетов (очередь merge, действие варианта починки) SHALL иметь один уровень —
-самый строгий из уровней пакетов набора, то есть наименьший порядковый номер. Набор
-без вычисленных уровней SHALL считаться набором с неизвестным уровнем и SHALL NOT
-равняться уровню `rest`.
-
-#### Scenario: Смешанная очередь
-- **WHEN** в очереди есть пакеты уровней `boot` и `rest`
-- **THEN** уровнем очереди считается `boot`
-
-#### Scenario: Очередь только из rest
-- **WHEN** все пакеты очереди относятся к `rest`
-- **THEN** уровнем очереди считается `rest`
-
-#### Scenario: Уровни не вычислились
-- **WHEN** ни для одного пакета очереди уровень не определён
-- **THEN** уровень очереди неизвестен, и там, где правило требует `rest`, условие не выполнено
-
-#### Scenario: Действие задевает пакеты разных уровней
-- **WHEN** вариант починки изменяет файлы пакета уровня `boot` и пакета уровня `rest`
-- **THEN** варианту приписан уровень `boot`, а не `rest`
-
-### Requirement: Ключ кэша уровня риска — пакет и состояние его флагов
-Ключом записи кэша SHALL быть пара `категория/имя` и подписанное состояние флагов этого
-пакета: каждый флаг из набора флагов пакета записан как включённый или отключённый.
-Порядок флагов и версия пакета в ключ не входят. Флагом ключа SHALL считаться только
-флаг, принадлежащий пакету (объявлён в IUSE либо относится к USE_EXPAND-группе,
-которую пакет затрагивает). Детерминированные подсказки уровня остаются записью уровня
-`категория/имя` и от состояния флагов не зависят.
-
-#### Scenario: Версия пакета уровень не пересматривает
-- **WHEN** в кэше есть уровень для `dev-libs/glib` при одних флагах, а план содержит другую версию того же пакета с теми же флагами
-- **THEN** уровень взят из кэша без обращения к LLM
-
-#### Scenario: У пакета появился новый флаг
-- **WHEN** в IUSE пакета добавился флаг, которого не было в записанном состоянии
-- **THEN** ключ не совпал, пакет классифицирован заново, запись обновлена с новым состоянием
-
-#### Scenario: Оператор переключил флаг пакета
-- **WHEN** оператор отключил флаг, входящий в набор флагов пакета
-- **THEN** ключ не совпал, уровень пересмотрен; прежняя запись сохранена и по-прежнему отдаётся для прежней раскладки
-
-#### Scenario: Флаг вне набора пакета ключ не меняет
-- **WHEN** оператор переключил глобальный USE-флаг, которого нет в наборе флагов пакета
-- **THEN** ключ совпал, уровень взят из кэша без обращения к LLM
-
-#### Scenario: Членство в @system — часть ключа
-- **WHEN** уровень пакета был получен, когда пакет входил в `@system`, и тот же пакет в той же раскладке флагов оказался вне `@system`
-- **THEN** запись о `@system`-классификации за него не выдана; пакет классифицирован заново
-
-#### Scenario: Полный снимок сохраняется
-- **WHEN** пакет классифицирован и запись записана
-- **THEN** запись содержит подписанное состояние всех эффективных USE-флагов хоста для этого пакета, а не только вошедших в ключ
-
-### Requirement: Классификация опирается на снимок хоста
-Перед запросом к модели aimerge SHALL собрать о пакете детерминированные данные: от каких
-пакетов зависит этот пакет и какие **установленные** пакеты зависят от него. В запрос
-SHALL передаваться свёрнутый агрегат (числа по категориям, пересечения с `@system`/`@world`
-и с уже известными уровнями), а не перечень пакетов; агрегат SHALL иметь кап с явной
-меткой усечения. Обратные зависимости по недоступным (неустановленным) версиям дерева в
-запрос не передаются.
-
-#### Scenario: Обратные зависимости считаются по хосту
-- **WHEN** пакет имеет 165 установленных зависимых от него пакетов, из них 7 входят в `@system`
-- **THEN** в запрос переданы число зависимых, распределение по категориям и поименованные пересечения с `@system`; полный список из 165 CPV в запросе отсутствует
-
-#### Scenario: Снимок недоступен — классификация не блокируется
-- **WHEN** portage API не вернуло состояние флагов или дерево зависимостей (не-Portage-окружение, сбой чтения)
-- **THEN** пакет классифицирован по имени, как и раньше, источник уровня помечен как полученный без доказательств, прогон не прерван
-
-#### Scenario: Детерминированная подсказка снимка не требует
-- **WHEN** пакет закрыт детерминированной подсказкой уровня (`sys-libs/glibc`)
-- **THEN** уровень взят из подсказки, сбор обратных зависимостей и флагов для этого пакета не выполнялся и LLM не вызывалась
-
-### Requirement: Кэш уровней риска не теряет известное
-Запись кэша SHALL быть атомарной: прерванное чтение или обрыв записи не SHALL оставлять частично
-записанный файл, из-за которого известные уровни пропали бы. Нечитаемый, обрезанный или
-не соответствующий схеме кэш SHALL приводить к предупреждению оператору, пустому кэшу на
-этот прогон и продолжению работы. Записи прежней схемы (ключ — только `категория/имя`)
-SHALL мигрировать однократно, сохранённый в них уровень SHALL использоваться как
-предыстория нового запроса, а не молча отбрасываться.
-
-#### Scenario: Обрыв записи не обнуляет кэш
-- **WHEN** процесс убит в момент записи кэша
-- **THEN** на диске остаётся прежняя полная читаемая копия, следующий прогон читает известные уровни без предупреждения об утрате
-
-#### Scenario: Битый кэш виден оператору
-- **WHEN** файл кэша не является корректным JSON
-- **THEN** в stderr напечатано предупреждение с путём файла, кэш считается пустым, пакеты классифицируются заново, прогон не прерван
-
-#### Scenario: Старые записи не выброшены
-- **WHEN** в файле есть запись прежней схемы (без состояния флагов)
-- **THEN** при классификации этого пакета прежний уровень передан модели как предыстория, а ответ сохранён уже под ключом новой схемы
-
-### Requirement: Источник уровня риска различим
-Каждый назначенный уровень SHALL нести способ получения: `hint` (детерминированная
-подсказка), `declared` (объявлен оператором в каталоге), `cache` (запись кэша),
-`heuristic` (прослойка), `llm` (ответ модели), `operator` (назван оператором в ответ на
-вопрос разбора), `fallback` (консервативное значение). Способ SHALL быть доступен там же,
-где и уровень: в дайджесте плана, в артефакте прогона и в отчёте.
-
-#### Scenario: Уровень из прослойки не выглядит ответом модели
-- **WHEN** план содержит пакеты, закрытые подсказкой, кэшем, прослойкой и моделью
-- **THEN** для каждого назван его способ, и пакеты прослойки не посчитаны разбором моделью
-
-#### Scenario: Консервативное значение не выглядит разбором
-- **WHEN** пакет получил уровень из консервативного значения (модель недоступна или потолок обращений)
-- **THEN** способ `fallback` напечатан рядом с уровнем, распределение не выдаётся за результат модели
-
-#### Scenario: Объявленное и названное оператором не выглядит мнением модели
-- **WHEN** один пакет объявлен в каталоге, другой оператор назвал в ответ на вопрос разбора
-- **THEN** первый несёт способ `declared`, второй — `operator`, ни один из них не посчитан ответом модели
-
-### Requirement: Прослойка закрывает различимый хвост
-Перед обращением к модели aimerge SHALL проверять, следует ли уровень `rest` из
-отрицательных признаков снимка: у пакета нет установленных обратных зависимостей, его
-нет в `@system`, и установленные файлы не содержат следов служебного запуска или
-критичного содержимого. Прослойка SHALL назначать только уровень `rest` и SHALL молчать,
-если хоть один признак не прочитан. Прослойка SHALL не перекрывать подсказки и кэш.
-
-#### Scenario: Следы служебного запуска — не лист
-- **WHEN** пакет не имеет установленных зависимых, но устанавливает init-скрипт, `conf.d`, unit-файл, `sysusers.d` или `tmpfiles.d`, конфигурацию PAM, `xorg.conf.d`, прошивку, модуль ядра либо модуль X
-- **THEN** прослойка уровень не назначает, пакет разбирается обращением к модели
-
-#### Scenario: Хвост закрывается без обращения к модели
-- **WHEN** пакет не имеет установленных зависимых, не входит в `@system` и таких следов в его файлах нет
-- **THEN** уровень `rest` назначен прослойкой со способом `heuristic`, LLM не вызывалась
-
-#### Scenario: Пакет без зависимых ещё не значит без опасности
-- **WHEN** очередь содержит загрузчик или прошивку сетевого устройства — пакеты, у которых зависимых нет по построению
-- **THEN** ни один из них не получил `rest` от прослойки
-
-#### Scenario: Прослойка не угадывает при недоступном снимке
-- **WHEN** содержимое установленных файлов или дерево зависимостей не прочитаны
-- **THEN** прослойка молчит, пакет классифицируется как раньше — моделью либо консервативным значением
-
-#### Scenario: Подсказка и кэш остаются приоритетнее
-- **WHEN** пакет закрыт детерминированной подсказкой или имеет запись кэша
-- **THEN** способ уровня остаётся `hint` или `cache`, прослойка не участвует
-
-### Requirement: Уровень пакета определяет ответ про этот пакет
-Уровнем пакета SHALL считаться только ответ, полученный обращением, в котором ставился
-вопрос об этом пакете. Ответ, покрывающий несколько пакетов одним объектом, SHALL быть
-отвергнут целиком: ни один уровень из него не принят и не записан в кэш.
-
-#### Scenario: Ответ по батчу не становится уровнем
-- **WHEN** модель ответила одним объектом сразу по нескольким пакетам плана
-- **THEN** уровень не присвоен ни одному из них, они остаются неразобранными, кэш не изменён
-
-### Requirement: Обращения к модели ограничены потолком прогона
-Число обращений к модели на прогон SHALL ограничиваться настройками `tier_max_calls` и
-`tier_max_seconds` (ноль отменяет границу). Пакет, не уложившийся в потолок, SHALL
-получить консервативный уровень со способом `fallback`, SHALL быть посчитан в итоге плана
-и SHALL не быть записан в кэш, чтобы следующий прогон разобрал его заново.
-
-#### Scenario: Длинный план не ждёт ответа модели бесконечно
-- **WHEN** план требует 673 обращения к модели, а потолок — 90 обращений
-- **THEN** после достижения границы оставшиеся пакеты получают консервативный уровень, в итоге плана напечатано число неразобранных пакетов, прогон продолжен
-
-#### Scenario: Автономность за потолком остаётся fail-closed
-- **WHEN** `--noninteractive` получил план, в котором часть пакетов не уложена в потолок
-- **THEN** автономность не применена: уровень набора строже `rest`, прогон завершён с ненулевым кодом и объяснением
-
-#### Scenario: Потолок не отравляет кэш
-- **WHEN** пакет получил консервативный уровень из-за потолка, а следующий прогон до него дошёл
-- **THEN** записи этого пакета в кэше нет, он разобран обращением к модели и записан под своим ключом
-
-#### Scenario: Границу можно отменить
-- **WHEN** `tier_max_calls` и `tier_max_seconds` равны нулю
-- **THEN** цикл разбирает моделью все пакеты плана, как до появления потолка
-
-### Requirement: Потолок разбора спрашивает оператора
-В интерактивном прогоне граница бюджета разбора SHALL не применять консервативный уровень
-молча, а задать оператору один вопрос: довольно или продолжить. Перед вопросом SHALL
-быть напечатан предварительный итог (спека `progress-logging`: «Предварительный итог
-разбора»). Ответ «продолжить» SHALL сдвинуть границу ещё на один отрезок бюджета и позже
-повторить вопрос; EOF и прерывание SHALL означать «довольно». Вне интерактива
-(`--noninteractive`, `--pretend`) вопроса SHALL не быть.
-
-#### Scenario: Затянувшееся исследование видно и выбирает оператор
-- **WHEN** из 673 пакетов разобрано 90, ушло 10 минут и включён интерактивный прогон
-- **THEN** напечатаны предварительное распределение по уровням, число разобранных и оставшихся и задан вопрос о продолжении; до ответа неразобранные пакеты консервативному уровню не присвоены
-
-#### Scenario: Оператор просит продолжить
-- **WHEN** оператор ответил «продолжить»
-- **THEN** разбор моделью продолжен на следующий отрезок бюджета, вопрос повторён после новой границы, ранее полученные уровни не пересмотрены
-
-#### Scenario: Оператор сказал «довольно»
-- **WHEN** оператор ответил отказом продолжаться либо снял с консоли (EOF, ctrl-c)
-- **THEN** оставшиеся пакеты получили консервативный уровень со способом `fallback`, прогон продолжен без мутаций до consent-диалога
-
-#### Scenario: Неинтерактив не спрашивает
-- **WHEN** граница бюджета наступила в прогоне `--noninteractive`
-- **THEN** вопросов нет, неразобранные пакеты получили консервативный уровень, автономность осталась fail-closed
-
-#### Scenario: Вопрос о разборе не подменяет согласие
-- **WHEN** вопрос о продолжении разбора задан в интерактивном прогоне с дальнейшей мутацией
-- **THEN** единственный consent-вопрос перед мутацией задан отдельно, и ответ на вопрос о разборе согласием не считается
-
-### Requirement: Уровни оператора объявляются в каталоге
-Оператор SHALL мог объявить уровень пакета файлом в `/etc/portage/aimerge/tiers/<tier>`:
-каталог с именем уровня (или его порядковым номером), в нём файлы с любыми именами, в
-строке — `категория/имя` или `=категория/имя-версия`. Объявленный уровень SHALL
-применяться вместо любого исследования — снимка, прослойки, обращения к модели — и SHALL
-перекрывать подсказку, кэш и ответ модели, не изменяя записей кэша и не завися от
-состояния флагов пакета.
-
-#### Scenario: Пустые строки и комментарии свободны
-- **WHEN** файл объявления содержит пустые строки и строки, начинающиеся с `#`
-- **THEN** они не дают ни уровня, ни предупреждения, остальные строки применены
-
-#### Scenario: Объявленный пакет не исследуется
-- **WHEN** `app-misc/yazi` объявлен в `tiers/rest/` и план содержит его
-- **THEN** уровень взят из объявления, снимок на пакет не собирался, LLM не вызывалась, в дайджесте способ уровня — `declared`
-
-#### Scenario: Объявление перекрывает исследованный уровень
-- **WHEN** в кэше есть исследованный уровень пакета, и оператор добавил его в `tiers/boot/`
-- **THEN** применён уровень `boot` из объявления, запись кэша сохранена без изменений, способ уровня — `declared`
-
-#### Scenario: Объявление снято — прежнее исследование снова действительно
-- **WHEN** оператор убрал строку пакета из `tiers/boot/`, запись кэша по прежнему ключу осталась
-- **THEN** следующий прогон применил уровень из кэша, способ — `cache`
-
-#### Scenario: Объявление строже встроенной подсказки
-- **WHEN** пакет имеет встроенную детерминированную подсказку уровня, и оператор объявил его в каталоге другого уровня
-- **THEN** применено объявление оператора, способ — `declared`
-
-#### Scenario: Объявление не зависит от флагов
-- **WHEN** оператор объявил пакет уровню `network`, затем переключил его USE-флаги
-- **THEN** объявленный уровень применён без пересмотра и без обращения к модели
-
-### Requirement: Объявление уровня не читается молча
-Каталог объявлений SHALL читаться с предупреждениями, а не молчаливым игнорированием:
-неизвестное имя каталога уровня, строка неподдерживаемой формы, пакет, объявленный
-сразу в нескольких уровнях, и нечитаемый файл или каталог SHALL быть напечатаны в stderr
-с путём (для строки — с номером). Пакет, объявленный в нескольких уровнях, SHALL
-получить самый строгий из них. Сбой чтения каталога SHALL не прерывать прогон.
-
-#### Scenario: Опечатка в имени уровня видна
-- **WHEN** в `/etc/portage/aimerge/tiers/` есть каталог `netowrk`
-- **THEN** в stderr напечатано предупреждение с этим именем, пакетов из него ни один уровень не получил
-
-#### Scenario: Неподдерживаемая строка пропущена и названа
-- **WHEN** в файле объявления есть строка `>=dev-libs/glib-2 slots and use deps`
-- **THEN** строка пропущена, предупреждение называет файл и номер строки, остальные строки файла применены
-
-#### Scenario: Два уровня одного пакета решаются в строгую сторону
-- **WHEN** пакет объявлен и в `tiers/boot/`, и в `tiers/rest/`
-- **THEN** применён `boot`, напечатано предупреждение с обоими путями
-
-#### Scenario: Нечитаемый каталог не ломает прогон
-- **WHEN** каталог объявлений существует, но его файл нельзя прочитать (права, удалённый файл)
-- **THEN** в stderr предупреждение с путём, объявлений этого файла нет, уровни остальных пакетов определены как обычно
-
-### Requirement: Названный оператором уровень действует до конца прогона
-Свободный текст на вопрос о продолжении разбора SHALL разбираться правилом распознавания
-имён уровней: канонический токен, локализованный ярлык или числовое указание. Ровно один
-распознанный уровень SHALL быть назначен названным в реплике пакетам, иначе — всем ещё не
-разобранным, со способом `operator`; такой уровень SHALL действовать до конца прогона и
-SHALL не записываться в кэш. Реплика без распознанного уровня или с несколькими уровнями
-SHALL не назначать ничего и повторить вопрос.
-
-#### Scenario: Оператор закрыл остаток одним словом
-- **WHEN** на вопрос о разборе оператор ввёл «остальное rest» (язык вывода `ru`) или «остальное — сетевой»
-- **THEN** все ещё не разобранные пакеты получили уровень со способом `operator`, цикл моделью не продолжен, в кэш не записано ничего
-
-#### Scenario: Оператор поправил один пакет
-- **WHEN** реплика называет пакет и уровень — «`sys-apps/portage` это boot»
-- **THEN** уровень назначен только этому пакету со способом `operator`, остальные разобранные и неразобранные пакеты не затронуты
-
-#### Scenario: Уровень не распознан — уровень не выдуман
-- **WHEN** в реплике уровень не назван или названо несколько разных уровней
-- **THEN** ни один пакет уровня не получил, вопрос повторён с подсказкой о форме ответа
-
-### Requirement: Объявления для aimerge только читаемы
-Каталог `/etc/portage/aimerge/tiers` SHALL быть для aimerge только читаемым: ни один
-прогон, включая consent-выбранный сценарий, SHALL в него писать. Уровень, названный
-оператором в ответ на вопрос разбора, SHALL действовать только этот прогон, и вместе с
-ним SHALL быть напечатаны готовая строка объявления и путь файла, куда её вписать, чтобы
-намерение пережило прогон руками оператора.
-
-#### Scenario: Сказанное в прогоне закрепляется руками
-- **WHEN** оператор назвал уровень в вопросе разбора
-- **THEN** в stderr напечатаны строка вида `dev-libs/glib` и путь `/etc/portage/aimerge/tiers/network/aimerge`, и ни один файл каталога не изменён
-
-#### Scenario: Ни один сценарий не правит каталог тиров
-- **WHEN** consent-диалог выбрал сценарий починки или merge в прогоне, где оператор называл уровни
-- **THEN** `/etc/portage/aimerge/tiers` не изменён (изменены только те файлы `/etc/portage`, которые относятся к выбранному каналу правки конфига)
-
-### Requirement: Распределение уровней не зависит от обхода
-Итоговое распределение уровней плана SHALL определяться только содержимым плана и
-содержимым кэша: значение `tier_concurrency` и порядок обхода пакетов SHALL не менять
-ни один назначенный уровень. При одновременности больше единицы запись в кэш SHALL
-быть сериализована, а файл кэша — оставаться читаемым после любого числа параллельных
-классификаций.
-
-#### Scenario: Одна очередь — одно распределение
-- **WHEN** один и тот же план разобран при `tier_concurrency` 1 и при большем значении, с перестановкой пакетов
-- **THEN** уровни и их способы совпадают пакет за пакетом
-
-#### Scenario: Параллельная классификация не портит кэш
-- **WHEN** несколько классов одновременно завершают классификацию
-- **THEN** файл кэша остаётся корректным JSON со всеми записями, предупреждения об утрате не напечатаны
-
-### Requirement: Ответ классификации образует агрегат прогона
-Ответы классификации прогона SHALL собираться в один структурированный документ: по
-каждому пакету плана — уровень, способ его получения, обоснование и использованные
-доказательства. Обоснование SHALL быть текстом модели там, где уровень получен от
-модели (включая попадание в кэш прежнего прогона), и детерминированным там, где модели
-не было; выдуманное от имени модели обоснование SHALL не составляться. Документ пишется один раз
-за прогон и SHALL переживать его рядом с прочими артефактами.
-
-#### Scenario: Пакеты уровняются обоснованиями разом
-- **WHEN** цикл классификации завершён для плана из 145 пакетов
-- **THEN** один документ содержит уровень, способ, обоснование и сжатые доказательства каждого пакета, а не 145 отдельных вставок в контекст
-
-#### Scenario: Ответ из кэша прошлого прогона не безымянный
-- **WHEN** уровень пакета взят из кэша и модель в этом прогоне не вызывалась
-- **THEN** обоснование из записи кэша присутствует в агрегате наравне со свежими ответами
-
-#### Scenario: Детерминированный уровень не притворяется мнением модели
-- **WHEN** пакет получил уровень подсказкой, прослойкой или консервативным значением
-- **THEN** в агрегате способ назван, обоснование помечено как детерминированное и не приписано модели
-
-#### Scenario: Слово оператора отделено от слова модели
-- **WHEN** оператор сам отнёс пакет к уровню (объявлением в каталоге или в ответ на вопрос разбора), а по остальным пакетам отвечала модель
-- **THEN** в агрегате этот пакет несёт способ `declared` или `operator`, и его обоснование не выглядит ответом модели
-
-### Requirement: Агрегат усечения не теряет строгого
-При нехватке бюджета общий контекст SHALL получать агрегат, усечённый целыми пакетами
-со стороны уровня `rest`: усечение SHALL быть помечено с числом отсечённых пакетов и
-путём к полному документу, а пакеты строгих уровней SHALL сохраняться.
-
-#### Scenario: Длинный агрегат усечён честно
-- **WHEN** документ не помещается в бюджет общего контекста
-- **THEN** отсечены пакеты от `rest`, напечатаны число отсечённых и путь к полному документу, пакеты строгих уровней сохранены
-
-### Requirement: Классификация изолирована от общего контекста
-Запросы классификации, рассуждения модели и её сырые ответы SHALL не попадать ни в
-историю tool-цикла агента, ни в память consent-диалога, ни в переписку раундов, ни в
-агрегат ответов. В общий контекст из ответа классификации SHALL передаваться только
-структурированное содержимое (уровень, обоснование, разобранный ответ). Это SHALL быть
-не зависимым от флага подробного вывода: `-v` печатает дамп в stderr и не меняет
-содержимое общего контекста.
-
-#### Scenario: Рассуждения модели остаются вне контекста
-- **WHEN** ответ модели содержал рассуждения и текст вокруг JSON
-- **THEN** в агрегат, в историю агента и в раунды consent-диалога эти строки не попали; в агрегате есть только разобранный ответ
-
-#### Scenario: Подробный вывод не открывает шлюз
-- **WHEN** прогон идёт с `-v`
-- **THEN** дамп запроса классификации напечатан в stderr, общий контекст и агрегат не изменились по сравнению с прогоном без `-v`
+### Requirement: Five risk-tiers
+Each package from the merge queue SHALL belong to one of five levels, each level SHALL have a
+canonical name: 1 — `boot`, able to make the system unbootable; 2 — `shell`, able to make
+shell login impossible; 3 — `network`, able to break the network subsystem and ssh login;
+4 — `display`, able to make starting the graphical environment impossible; 5 — `rest`, the
+remainder.
+
+#### Scenario: Critical package
+- **WHEN** `sys-libs/glibc` is present in the queue
+- **THEN** it is assigned level 1 (`boot`)
+
+#### Scenario: Regular application
+- **WHEN** `app-editors/vim` is present in the queue
+- **THEN** it is assigned level 5 (`rest`)
+
+### Requirement: Classification performed by an LLM with a cache
+A package's tier assignment SHALL be determined by an LLM based on the host snapshot of the
+package (reverse dependencies against the installed tree and the state of the package's USE
+flags), not on its name alone. Decisions SHALL be cached in `/var/lib/aimerge` and reused
+without calling the model when the record key matches: package, the package's flag state and
+membership in `@system`.
+
+#### Scenario: Cache is reused
+- **WHEN** the package is already classified in this cache and its flag layout has not changed
+- **THEN** the tier is taken from the cache without an LLM call
+
+#### Scenario: Cache does not stand in for a different flag set
+- **WHEN** the cache has a record for the package with the `systemd` flag enabled, while the plan is built with `systemd` disabled
+- **THEN** the tier from that record is not issued as the new one; the package is classified anew
+
+#### Scenario: Operator declaration is not sent for resolution
+- **WHEN** a package is declared by the operator and at the same time has a cache record and would fall under the heuristic layer
+- **THEN** the declaration is applied; neither the cache, nor the heuristic layer, nor the model participated
+### Requirement: Conservative default
+If the LLM is unavailable or the package could not be classified, aimerge SHALL assume that the package is capable of affecting host operability (maximum caution: snapshot, fail-closed in `--noninteractive`).
+
+#### Scenario: Model unavailable
+- **WHEN** the LLM endpoint is unavailable during planning
+- **THEN** packages are treated as potentially critical, the fail-closed non-interactive mode is preserved
+
+### Requirement: Tier influence on other subsystems
+
+The assigned tier SHALL be used by: the consent gate (rigor of justification), the
+snapshot/archive creation trigger, the autonomy restriction in `--noninteractive` and doctor
+warnings. Where a rule speaks of the tier of a package set (a queue, a repair variant action), the
+set's tier applies — the strictest tier in it, not the presence of a `rest` package. The
+justification SHALL be available machine readably (see "Classification response forms a run
+aggregate").
+
+#### Scenario: Tiers quota in the plan report
+- **WHEN** a world plan with 300 packages has been formed
+- **THEN** aimerge shows the distribution by tiers before the run is confirmed
+
+#### Scenario: Autonomy looks at the strictest tier
+- **WHEN** `--noninteractive` decides whether a queue of `shell`
+  and `rest` tier packages may be merged
+- **THEN** the queue counts as non-rest and autonomy is not applied
+
+#### Scenario: A tier has a justification
+- **WHEN** a package is assigned a tier
+- **THEN** a justification and the way the tier was obtained are available next to the tier, not only the tier itself
+
+### Requirement: Risk-tier communication goes by name
+Any aimerge address to the operator about a risk tier SHALL name the tier by name, not by
+number: the plan digest, the doctor report, the autonomy-matrix verdict with its
+justification, the consent-dialog options, refusal justifications, the continue question. The
+model SHALL receive the name vocabulary in the prompt and SHALL call tiers by name in
+summaries and questions; a name outside the vocabulary SHALL be treated as a model response
+failure, not as a tier.
+
+#### Scenario: Plan digest names tiers in words
+- **WHEN** the plan contains packages of tiers 1 and 5 and the LLM endpoint is configured
+- **THEN** in the core lines and in the LLM summary the tiers are named `boot` and `rest`, tier numbers do not appear in those lines
+
+#### Scenario: The model does not invent a tier
+- **WHEN** the model's response to a summary request contains a tier missing from the vocabulary (e.g. `tier 7` or `critical`)
+- **THEN** the response is treated as a schema failure: enrichment degrades normally, the invented name is not shown to the operator and is not written into machine fields
+
+#### Scenario: Prompts receive the vocabulary from the service
+- **WHEN** the agent system prompt and the package classification prompt have been assembled
+- **THEN** both contain the tier scale from the risk-tiers vocabulary (the classification prompt also carries the ordinal number, because the model's answer is a number), no rewritten duplicate of the scale remains in the rule texts
+
+#### Scenario: Matrix refusal is explained by name
+- **WHEN** a non-interactive run refused a mutation because of a tier 2 package
+- **THEN** the refusal justification names the tier `shell`, the tier number is absent from that text
+
+### Requirement: Operator input accepts tier names
+aimerge SHALL recognize a tier name in free operator input: the canonical token,
+case-insensitive and ignoring hyphens/underscores, plus the localized tier label for the
+current output language. A numeric tier reference SHALL continue to be recognized. An
+unrecognized word SHALL NOT be treated as a tier.
+
+#### Scenario: The operator named the tier in words
+- **WHEN** in the consent dialog the operator typed "keep only rest"
+- **THEN** the utterance is parsed as a reference to tier 5, the options are rebuilt without a "please specify the number" prompt
+
+#### Scenario: The localized label is understood
+- **WHEN** the output language is `ru` and the operator typed the localized label for the network tier
+- **THEN** the utterance is parsed as a reference to tier `network`
+
+#### Scenario: A number is still understood
+- **WHEN** the operator typed the numeric tier reference "tier 1"
+- **THEN** the utterance is parsed as a reference to tier `boot`, there is no parse failure
+
+#### Scenario: A similar word is not a tier
+- **WHEN** the operator typed "restricted packages update" (the word resembles `rest`, but it is a distinct term)
+- **THEN** the utterance is passed on for parsing as free text, no tier was extracted from it
+
+### Requirement: Ordinal number remains the machine contract
+The tier ordinal number SHALL remain the value of machine contracts: strictness comparison
+(`number <= 4` for the snapshot and the autonomy matrix), the color-gradient key, the tier
+field in the tier cache and in plan data. The name SHALL be derived from the number by the
+single vocabulary source; a custom tier name set via configuration is not provided.
+
+#### Scenario: Snapshot threshold is computed by number
+- **WHEN** the queue contains a `display` tier package
+- **THEN** a restore point is created (the comparison used tier number 4), even though the texts name the tier by name
+
+#### Scenario: The name cannot be overridden by config
+- **WHEN** the configuration contains a key setting a custom tier name
+- **THEN** it is not accepted as a valid setting (unknown key — a warning as for other unknown keys)
+
+### Requirement: Package-set tier is the strictest in it
+A package set (a merge queue, a repair variant action) SHALL have one tier — the strictest
+of the tiers of the set's packages, that is the smallest ordinal number. A set without
+computed tiers SHALL count as a set with an unknown tier and SHALL NOT equal tier `rest`.
+
+#### Scenario: Mixed queue
+- **WHEN** the queue contains packages of tiers `boot` and `rest`
+- **THEN** the queue tier is `boot`
+
+#### Scenario: Queue of only rest
+- **WHEN** all packages in the queue belong to `rest`
+- **THEN** the queue tier is `rest`
+
+#### Scenario: Tiers were not computed
+- **WHEN** no tier is determined for any package in the queue
+- **THEN** the queue tier is unknown, and where a rule requires `rest`, the condition is not met
+
+#### Scenario: Action touches packages of different tiers
+- **WHEN** a repair variant modifies files of a `boot` tier package and of a `rest` tier package
+- **THEN** the variant is attributed tier `boot`, not `rest`
+
+### Requirement: Risk-tier cache key is the package and its flag state
+The cache record key SHALL be the pair `category/name` together with a signed flag state of
+this package: every flag from the package's flag set recorded as enabled or disabled. Flag
+order and the package version are not part of the key. Only a flag belonging to the package
+(declared in IUSE or belonging to a USE_EXPAND group the package touches) SHALL count as a
+key flag. Deterministic tier hints remain `category/name` tier records and do not depend on
+flag state.
+
+#### Scenario: Package version does not re-derive the tier
+- **WHEN** the cache has a tier for `dev-libs/glib` under certain flags, while the plan contains another version of the same package with the same flags
+- **THEN** the tier is taken from the cache without an LLM call
+
+#### Scenario: The package gained a new flag
+- **WHEN** a flag missing from the recorded state was added to the package's IUSE
+- **THEN** the key did not match, the package was classified anew, the record was updated with the new state
+
+#### Scenario: The operator toggled a package flag
+- **WHEN** the operator disabled a flag belonging to the package's flag set
+- **THEN** the key did not match, the tier was re-derived; the previous record is kept and still serves the previous layout
+
+#### Scenario: A flag outside the package's set does not change the key
+- **WHEN** the operator toggled a global USE flag that is not in the package's flag set
+- **THEN** the key matched, the tier was taken from the cache without an LLM call
+
+#### Scenario: @system membership is part of the key
+- **WHEN** the package's tier was obtained while the package was in `@system`, and the same package with the same flag layout ended up outside `@system`
+- **THEN** the `@system` classification record is not issued for it; the package was classified anew
+
+#### Scenario: Full snapshot is stored
+- **WHEN** a package is classified and the record is written
+- **THEN** the record contains a signed state of all effective host USE flags for this package, not only those included in the key
+
+### Requirement: Classification relies on the host snapshot
+
+Before querying the model, aimerge SHALL collect deterministic data about the package: which
+packages it depends on and which **installed** packages depend on it. The request SHALL receive a
+folded aggregate (counts by category, intersections with `@system`/`@world` and with already known
+tiers), not a package listing; the aggregate SHALL have a cap with an explicit truncation marker.
+Reverse dependencies on uninstalled tree versions are not passed in.
+
+#### Scenario: Reverse dependencies are counted against the host
+- **WHEN** the package has 165 installed packages depending on it, 7 of which are in `@system`
+- **THEN** the request carries the dependent count, the distribution by category and the named intersections with `@system`; the full list of 165 CPVs is absent from the request
+
+#### Scenario: Snapshot unavailable — classification is not blocked
+- **WHEN** the portage API returned neither the flag state nor the dependency tree (non-Portage environment, read failure)
+- **THEN** the package is classified by name, as before, the tier source is marked as obtained without evidence, the run is not interrupted
+
+#### Scenario: Deterministic hint needs no snapshot
+- **WHEN** the package is covered by a deterministic tier hint (`sys-libs/glibc`)
+- **THEN** the tier is taken from the hint, collecting reverse dependencies and flags for this package was not performed and the LLM was not called
+
+### Requirement: Risk-tier cache does not lose the known
+A cache record SHALL be atomic: an interrupted read or an aborted write SHALL NOT leave a
+partially written file that would lose known tiers. An unreadable, truncated or
+schema-noncompliant cache SHALL produce a warning to the operator, an empty cache for this
+run and continued operation. Records of the previous schema (key — only `category/name`)
+SHALL be migrated once, the tier stored in them SHALL be used as history for the new
+request, and not silently discarded.
+
+#### Scenario: Aborted write does not zero the cache
+- **WHEN** the process is killed while writing the cache
+- **THEN** the previous complete readable copy remains on disk, the next run reads the known tiers without a loss warning
+
+#### Scenario: Broken cache is visible to the operator
+- **WHEN** the cache file is not valid JSON
+- **THEN** a warning with the file path is printed to stderr, the cache counts as empty, packages are classified anew, the run is not interrupted
+
+#### Scenario: Old records are not discarded
+- **WHEN** the file contains a record of the previous schema (without flag state)
+- **THEN** when classifying this package the previous tier is passed to the model as history, and the response is saved under a new-schema key
+
+### Requirement: Risk-tier source is distinguishable
+Each assigned tier SHALL carry its way of being obtained: `hint` (deterministic hint),
+`declared` (declared by the operator in the directory), `cache` (cache record), `heuristic`
+(heuristic layer), `llm` (model response), `operator` (named by the operator in reply to the
+classification question), `fallback` (conservative value). The way of obtaining SHALL be
+available wherever the tier is: in the plan digest, in the run artifact and in the report.
+
+#### Scenario: A heuristic-layer tier does not look like a model answer
+- **WHEN** the plan contains packages covered by a hint, by the cache, by the heuristic layer and by the model
+- **THEN** each names its own way of obtaining, and heuristic-layer packages are not counted as resolved by the model
+
+#### Scenario: Conservative value does not look like a resolution
+- **WHEN** a package got its tier from the conservative value (model unavailable or call ceiling)
+- **THEN** the way `fallback` is printed next to the tier, the distribution is not presented as a model result
+
+#### Scenario: Declared and operator-named do not look like a model opinion
+- **WHEN** one package is declared in the directory and the operator named the other in reply to the classification question
+- **THEN** the first carries the way `declared`, the second — `operator`, neither is counted as a model response
+
+### Requirement: Heuristic layer closes a distinguishable tail
+Before querying the model, aimerge SHALL check whether tier `rest` follows from negative
+snapshot signs: the package has no installed reverse dependencies, it is not in `@system`,
+and its installed files contain no traces of service startup or critical content. The
+heuristic layer SHALL assign only tier `rest` and SHALL stay silent if even one sign could
+not be read. The heuristic layer SHALL NOT override hints and the cache.
+
+#### Scenario: Traces of service startup — not a leaf
+- **WHEN** the package has no installed dependents, but it installs an init script, `conf.d`, a unit file, `sysusers.d` or `tmpfiles.d`, PAM configuration, `xorg.conf.d`, firmware, a kernel module or an X module
+- **THEN** the heuristic layer does not assign a tier, the package is resolved by a model call
+
+#### Scenario: The tail closes without a model call
+- **WHEN** the package has no installed dependents, is not in `@system` and such traces are absent from its files
+- **THEN** tier `rest` is assigned by the heuristic layer with the way `heuristic`, the LLM was not called
+
+#### Scenario: A package without dependents does not yet mean without danger
+- **WHEN** the queue contains a bootloader or a network device firmware — packages that have no dependents by construction
+- **THEN** neither of them received `rest` from the heuristic layer
+
+#### Scenario: Heuristic layer does not guess when the snapshot is unavailable
+- **WHEN** the installed file contents or the dependency tree could not be read
+- **THEN** the heuristic layer stays silent, the package is classified as before — by the model or by the conservative value
+
+#### Scenario: Hint and cache stay higher priority
+- **WHEN** a package is covered by a deterministic hint or has a cache record
+- **THEN** the tier's way remains `hint` or `cache`, the heuristic layer does not participate
+
+### Requirement: Package tier is defined by the response about that package
+A package's tier SHALL be considered only a response obtained by a call that asked about
+this very package. A response covering several packages with a single object SHALL be
+rejected entirely: no tier from it is accepted or written to the cache.
+
+#### Scenario: Batch response does not become a tier
+- **WHEN** the model answered with a single object covering several plan packages at once
+- **THEN** no tier was assigned to any of them, they remain unresolved, the cache is unchanged
+
+### Requirement: Model calls are bounded by a run ceiling
+The number of model calls per run SHALL be bounded by the `tier_max_calls` and
+`tier_max_seconds` settings (zero removes the bound). A package that did not fit into the
+ceiling SHALL receive a conservative tier with the way `fallback`, SHALL be counted in the
+plan summary and SHALL NOT be written to the cache, so the next run resolves it anew.
+
+#### Scenario: A long plan does not wait for a model answer forever
+- **WHEN** the plan requires 673 model calls and the ceiling is 90 calls
+- **THEN** after the bound is reached the remaining packages receive a conservative tier, the plan summary prints the number of unresolved packages, the run continues
+
+#### Scenario: Autonomy beyond the ceiling stays fail-closed
+- **WHEN** `--noninteractive` received a plan in which part of the packages did not fit into the ceiling
+- **THEN** autonomy was not applied: the set's tier is stricter than `rest`, the run exited with a non-zero code and an explanation
+
+#### Scenario: Ceiling does not poison the cache
+- **WHEN** a package received a conservative tier because of the ceiling, and the next run reached it
+- **THEN** there is no record of this package in the cache, it is resolved by a model call and written under its own key
+
+#### Scenario: The bound can be removed
+- **WHEN** `tier_max_calls` and `tier_max_seconds` equal zero
+- **THEN** the loop resolves all plan packages with the model, as before the ceiling existed
+
+### Requirement: Classification ceiling asks the operator
+
+In an interactive run, the classification budget bound SHALL not silently apply a conservative
+tier, but ask the operator one question: enough or continue. Before the question a preliminary
+summary SHALL be printed (spec `progress-logging`: "Preliminary analysis summary"). The answer
+"continue" SHALL shift the bound by one more budget segment and later repeat the question; EOF and
+interruption SHALL mean "enough". Outside interactive mode there SHALL be no question.
+
+#### Scenario: A lengthy exploration is visible and the operator chooses
+- **WHEN** 90 of 673 packages are classified, 10 minutes have passed and the run is interactive
+- **THEN** the preliminary distribution by tiers, the number classified and remaining are printed and a continue question is asked; before the answer the unclassified packages are not assigned a conservative tier
+
+#### Scenario: The operator asks to continue
+- **WHEN** the operator answered "continue"
+- **THEN** model classification continued for the next budget segment, the question was repeated after the new bound, previously obtained tiers were not revised
+
+#### Scenario: The operator said "enough"
+- **WHEN** the operator answered against continuing or detached from the console (EOF, ctrl-c)
+- **THEN** the remaining packages received a conservative tier with the way `fallback`, the run continued without mutations up to the consent dialog
+
+#### Scenario: Non-interactive does not ask
+- **WHEN** the budget bound was reached in a `--noninteractive` run
+- **THEN** there are no questions, the unclassified packages received a conservative tier, autonomy stayed fail-closed
+
+#### Scenario: Classification question does not stand in for consent
+- **WHEN** the continue-classification question is asked in an interactive run with a later mutation
+- **THEN** the single consent question before the mutation is asked separately, and the answer to the classification question does not count as consent
+
+### Requirement: Operator tiers are declared in a directory
+
+The operator SHALL be able to declare a package's tier with a file in
+`/etc/portage/aimerge/tiers/<tier>`: a directory named by the tier (or its ordinal number), files
+with any names inside, each line holding `category/name` or `=category/name-version`. A declared
+tier SHALL apply instead of any exploration — snapshot, heuristic layer, model call — and SHALL
+override a hint, a cache record and a model response, without changing cache records.
+
+#### Scenario: Blank lines and comments are free
+- **WHEN** a declaration file contains blank lines and lines starting with `#`
+- **THEN** they yield neither a tier nor a warning, the remaining lines are applied
+
+#### Scenario: A declared package is not explored
+- **WHEN** `app-misc/yazi` is declared in `tiers/rest/` and the plan contains it
+- **THEN** the tier is taken from the declaration, no snapshot was gathered for the package, the LLM was not called, the digest shows the tier's way as `declared`
+
+#### Scenario: Declaration overrides an explored tier
+- **WHEN** the cache has an explored tier for a package, and the operator added it to `tiers/boot/`
+- **THEN** the declared tier `boot` is applied, the cache record is kept unchanged, the tier's way is `declared`
+
+#### Scenario: Declaration removed — earlier exploration is valid again
+- **WHEN** the operator removed the package's line from `tiers/boot/`, the cache record under the same key remained
+- **THEN** the next run applied the tier from the cache, the way is `cache`
+
+#### Scenario: Declaration is stricter than the built-in hint
+- **WHEN** a package has a built-in deterministic tier hint, and the operator declared it in a directory of another tier
+- **THEN** the operator's declaration is applied, the way is `declared`
+
+#### Scenario: Declaration does not depend on flags
+- **WHEN** the operator declared a package tier `network`, then toggled its USE flags
+- **THEN** the declared tier is applied without revision and without a model call
+
+### Requirement: Tier declaration is not read silently
+The declarations directory SHALL be read with warnings, not silent ignoring: an unknown tier
+directory name, a line of unsupported form, a package declared in several tiers at once, and
+an unreadable file or directory SHALL be printed to stderr with the path (for a line — with
+the line number). A package declared in several tiers SHALL receive the strictest of them. A
+directory read failure SHALL NOT interrupt the run.
+
+#### Scenario: Typo in the tier name is visible
+- **WHEN** `/etc/portage/aimerge/tiers/` contains a directory `netowrk`
+- **THEN** a warning with that name is printed to stderr, none of the packages from it received any tier
+
+#### Scenario: Unsupported line is skipped and named
+- **WHEN** a declaration file contains the line `>=dev-libs/glib-2 slots and use deps`
+- **THEN** the line is skipped, the warning names the file and the line number, the remaining lines of the file are applied
+
+#### Scenario: Two tiers of one package resolve toward strictness
+- **WHEN** a package is declared both in `tiers/boot/` and in `tiers/rest/`
+- **THEN** `boot` is applied, a warning naming both paths is printed
+
+#### Scenario: Unreadable directory does not break the run
+- **WHEN** the declarations directory exists, but one of its files cannot be read (permissions, a deleted file)
+- **THEN** a warning with the path goes to stderr, this file contributes no declarations, the tiers of the remaining packages are determined as usual
+
+### Requirement: Operator-named tier acts until the end of the run
+
+Free text in reply to the classification continue question SHALL be parsed by the tier-name
+recognition rule: canonical token, localized label or numeric reference. Exactly one recognized
+tier SHALL be assigned to the packages named in the utterance, otherwise to all still-unclassified
+packages, with the way `operator`; such a tier SHALL act until the end of the run and SHALL NOT
+enter the cache. An utterance with no tier or several tiers SHALL assign nothing and repeat the
+question.
+
+#### Scenario: The operator closed the remainder with one word
+- **WHEN** in reply to the classification question the operator typed that the rest is `rest` (output language `ru`), or the same phrasing naming the localized label for the network tier
+- **THEN** all still-unclassified packages received a tier with the way `operator`, the loop was not continued with the model, nothing was written to the cache
+
+#### Scenario: The operator fixed a single package
+- **WHEN** the utterance names a package and a tier — "`sys-apps/portage` is boot"
+- **THEN** the tier is assigned to this package only with the way `operator`, the other classified and unclassified packages are untouched
+
+#### Scenario: Tier not recognized — tier not invented
+- **WHEN** the utterance names no tier or names several different tiers
+- **THEN** no package received a tier, the question is repeated with a hint about the answer's form
+
+### Requirement: Declarations are read-only for aimerge
+The directory `/etc/portage/aimerge/tiers` SHALL be read-only for aimerge: no run, including
+a consent-selected scenario, SHALL write into it. A tier named by the operator in reply to
+the classification question SHALL act only for this run, and together with it a ready
+declaration line and the path of the file to write it into SHALL be printed, so the
+intention outlives the run by the operator's own hands.
+
+#### Scenario: What was said in the run is pinned by hand
+- **WHEN** the operator named a tier in the classification question
+- **THEN** stderr shows a line of the form `dev-libs/glib` and the path `/etc/portage/aimerge/tiers/network/aimerge`, and no file in the directory was changed
+
+#### Scenario: No scenario edits the tiers directory
+- **WHEN** the consent dialog selected a repair or merge scenario in a run where the operator had named tiers
+- **THEN** `/etc/portage/aimerge/tiers` is unchanged (only those `/etc/portage` files that belong to the selected config-edit channel were changed)
+
+### Requirement: Tier distribution is independent of traversal
+The plan's final tier distribution SHALL be determined only by the plan's contents and the
+cache's contents: the value of `tier_concurrency` and the package traversal order SHALL NOT
+change any assigned tier. With concurrency greater than one, writes to the cache SHALL be
+serialized, and the cache file SHALL remain readable after any number of parallel
+classifications.
+
+#### Scenario: One queue — one distribution
+- **WHEN** the very same plan is classified at `tier_concurrency` 1 and at a larger value, with packages reordered
+- **THEN** the tiers and their ways match package by package
+
+#### Scenario: Parallel classification does not corrupt the cache
+- **WHEN** several workers finish classification concurrently
+- **THEN** the cache file remains valid JSON with all records, and no loss warning is printed
+
+### Requirement: Classification response forms a run aggregate
+
+The classification responses of a run SHALL be collected into one structured document: per plan
+package — the tier, how it was obtained, the justification and the evidence used. The
+justification SHALL be model text where the tier came from the model (including a hit in a
+previous run's cache) and deterministic where there was no model; a justification invented on
+behalf of the model SHALL NOT be composed. The document is written once per run and SHALL outlive
+it.
+
+#### Scenario: Packages are tiered with justifications at once
+- **WHEN** the classification loop is completed for a plan of 145 packages
+- **THEN** one document contains the tier, way, justification and compressed evidence of every package, rather than 145 separate inserts into the context
+
+#### Scenario: Answer from a past run's cache is not anonymous
+- **WHEN** a package's tier was taken from the cache and the model was not called in this run
+- **THEN** the justification from the cache record is present in the aggregate on a par with fresh responses
+
+#### Scenario: Deterministic tier does not pretend to be a model opinion
+- **WHEN** a package got its tier from a hint, the heuristic layer or the conservative value
+- **THEN** the aggregate names the way, the justification is marked as deterministic and is not attributed to the model
+
+#### Scenario: Operator's word is separated from the model's word
+- **WHEN** the operator themselves assigned a package to a tier (a declaration in the directory or in reply to the classification question), while the model answered for the other packages
+- **THEN** in the aggregate this package carries the way `declared` or `operator`, and its justification does not look like a model response
+
+### Requirement: Aggregate truncation does not lose the strict
+When the budget is short, the shared context SHALL receive the aggregate truncated by whole
+packages starting from tier `rest`: the truncation SHALL be marked with the number of cut
+packages and the path to the full document, and packages of strict tiers SHALL be kept.
+
+#### Scenario: Long aggregate is truncated honestly
+- **WHEN** the document does not fit into the shared-context budget
+- **THEN** packages are cut starting from `rest`, the cut count and the path to the full document are printed, packages of strict tiers are kept
+
+### Requirement: Classification is isolated from the shared context
+Classification requests, model reasoning and its raw responses SHALL NOT enter the agent's
+tool-cycle history, the consent-dialog memory, the rounds' correspondence, or the responses
+aggregate. Only structured content (tier, justification, parsed response) SHALL be passed
+from a classification response into the shared context. This SHALL hold independently of the
+verbose-output flag: `-v` prints a dump to stderr and does not change the shared context's
+contents.
+
+#### Scenario: Model reasoning stays outside the context
+- **WHEN** the model's response contained reasoning and text around the JSON
+- **THEN** those lines did not reach the aggregate, the agent's history or the consent-dialog rounds; the aggregate holds only the parsed response
+
+#### Scenario: Verbose output does not open the floodgate
+- **WHEN** the run goes with `-v`
+- **THEN** the classification request dump is printed to stderr, the shared context and the aggregate are unchanged compared to a run without `-v`

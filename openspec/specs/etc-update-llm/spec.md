@@ -1,98 +1,97 @@
 # etc-update-llm Specification
 
 ## Purpose
-Обработка защищённых конфигурационных файлов (config-protect) после сборки: LLM готовит решение по каждому файлу с опорой на документацию пакета, пользователь подтверждает, применение атомарно по одному пакету.
+Handling of protected configuration files (config-protect) after a build: the LLM prepares a decision for each file based on the package's documentation, the user confirms, application is atomic one package at a time.
 
 ## Requirements
 
-### Requirement: Обработка config-protect после сборки
-При наличии опции «etc-update после сборки» включённой, aimerge SHALL после установки пакетов обнаружить все защищённые изменённые конфиги и передать их на разбор агенту; при выключенной опции — показать список изменений без действий.
+### Requirement: Config-protect handling after build
+When the "etc-update after build" option is enabled, aimerge SHALL, after installing packages, detect all protected modified configs and pass them to the agent for analysis; with the option disabled — show a list of changes without actions.
 
-#### Scenario: Опция выключена
-- **WHEN** в конфиге `etc_update_after_build` выключен и появились config-protect файлы
-- **THEN** aimerge показал список, изменений на диске нет
+#### Scenario: Option disabled
+- **WHEN** `etc_update_after_build` is disabled in the config and config-protect files appeared
+- **THEN** aimerge showed the list, nothing changed on disk
 
-### Requirement: Решение LLM по каждому конфиг-файлу
+### Requirement: LLM decision for each config file
 
-Для каждого защищённого файла агент SHALL подготовить решение «оставить / выбросить /
-смержить» с обоснованием и ссылкой на источник документации пакета (man, info, файлы
-`/usr/share`, веб-поиск при включённом web-доступе). Веб-контекст SHALL загружаться
-фактически — страница каталога пакетов по `<категория>/<пакет>` из пути файла либо поиск по
-вики Gentoo; при недоступности сети веб-контекст SHALL становиться пустым с предупреждением
-в stderr, а решение по файлу — готовиться как обычно.
+For each protected file the agent SHALL prepare a "keep / discard / merge" decision with a
+rationale and a reference to the source of the package's documentation (man, info, files in
+`/usr/share`, web search when web access is enabled). The web context SHALL be loaded actually —
+the packages catalog page for `<category>/<package>`, or a Gentoo wiki search; with no network the
+web context SHALL be empty with a stderr warning and the decision is prepared as usual.
 
-#### Scenario: Новая опция в конфиге
+#### Scenario: A new option in the config
 
-- **WHEN** апстрим добавил в конфиг параметр, отсутствующий в локальном файле
-- **THEN** агент предлагает смержить параметр с цитатой из документации
+- **WHEN** upstream added a parameter to the config that is missing from the local file
+- **THEN** the agent proposes merging the parameter with a quotation from the documentation
 
-#### Scenario: Веб-доступ выключен
+#### Scenario: Web access disabled
 
-- **WHEN** в конфиге `agent.web_access` выключен
-- **THEN** веб-запросы не выполняются вовсе, решение готовится по локальным источникам
+- **WHEN** `agent.web_access` is disabled in the config
+- **THEN** no web requests are made at all, the decision is prepared from local sources
 
-#### Scenario: Веб-нет недоступен
+#### Scenario: The web is unavailable
 
-- **WHEN** `agent.web_access` включён, но запрос к каталогу/wiki завершился ошибкой
-  (сеть недоступна, страница не найдена, истёк тайм-аут)
-- **THEN** в stderr выведено предупреждение, веб-контекст пуст, LLM-решение по файлу
-  вынесено и показано пользователю как обычно
+- **WHEN** `agent.web_access` is enabled, but a catalog/wiki request failed with an error
+  (network unavailable, page not found, timeout expired)
+- **THEN** a warning is written to stderr, the web context is empty, the file's LLM decision
+  is made and shown to the user as usual
 
-#### Scenario: Ошибка веб-фазы не подменяет ошибку LLM
+#### Scenario: A web-phase error does not replace the LLM error
 
-- **WHEN** веб-загрузка завершилась любой ошибкой
-- **THEN** сообщение об ошибке LLM (`etc LLM unavailable`) НЕ печатается, пакет не
-  пропускается молча
+- **WHEN** the web load failed with any error
+- **THEN** the LLM error message (`etc LLM unavailable`) is NOT printed, the package is
+  not silently skipped
 
-### Requirement: Подтверждение и атомарное применение по пакетам
-Каждое решение SHALL подтверждаться пользователем до применения; применение SHALL быть атомарным — один пакет за раз, следующий пакет не обрабатывается, пока не завершён текущий.
+### Requirement: Confirmation and atomic application per package
+Each decision SHALL be confirmed by the user before application; application SHALL be atomic — one package at a time, the next package is not processed until the current one is finished.
 
-#### Scenario: Отказ по одному пакету
-- **WHEN** пользователь отклонил предложенное решение по пакету A из трёх
-- **THEN** конфиги пакета A не изменены, обработка перешла к пакету B
+#### Scenario: Declining one package
+- **WHEN** the user rejected the proposed decision for package A of three
+- **THEN** package A's configs are unchanged, processing moved to package B
 
-#### Scenario: Откат решения на подтверждении
-- **WHEN** пользователь изменил предложенное решение (например, вместо «смержить» выбрал «оставить»)
-- **THEN** применено пользовательское решение, агент показал итоговый эффект
+#### Scenario: Reverting a decision at confirmation
+- **WHEN** the user changed the proposed decision (e.g. chose "keep" instead of "merge")
+- **THEN** the user's decision is applied, the agent showed the resulting effect
 
-### Requirement: Язык обоснований
+### Requirement: Rationale language
 
-Обоснования решений по конфигам SHALL даваться на языке, настроенном для ответов агента.
-Директива этого языка SHALL передаваться и в system-часть, и в prompt слияния конфигов, а не
-только в prompt главного агента; машинная часть решения (формат ответа, коды действий) при
-этом остаётся неизменной.
+Config decision rationales SHALL be given in the language configured for agent replies.
+That language's directive SHALL be passed both to the system part and to the config-merge
+prompt, not only to the main agent's prompt; the machine part of the decision (reply
+format, action codes) stays unchanged.
 
-#### Scenario: Русский язык
+#### Scenario: Russian language
 
-- **WHEN** в конфиге язык ответов `ru`
-- **THEN** разбор конфигов выведен по-русски
+- **WHEN** the reply language in the config is `ru`
+- **THEN** the config analysis is output in Russian
 
-#### Scenario: Немецкий язык
+#### Scenario: German language
 
-- **WHEN** в конфиге язык ответов `de`
-- **THEN** обоснование LLM-решения по конфиг-файлу выведено по-немецки, действие и
-  применение решения работают как обычно
+- **WHEN** the reply language in the config is `de`
+- **THEN** the LLM decision rationale for the config file is output in German, the action
+  and decision application work as usual
 
-#### Scenario: Автоопределение по локали
+#### Scenario: Auto-detection from the locale
 
-- **WHEN** язык в конфиге не зафиксирован (`auto`) и системная локаль `ru_RU.UTF-8`
-- **THEN** разбор конфигов выведен по-русски
+- **WHEN** the language is not pinned in the config (`auto`) and the system locale is `ru_RU.UTF-8`
+- **THEN** the config analysis is output in Russian
 
-### Requirement: Обработка config file needs updating из план-фазы
+### Requirement: Config file needs updating handling from the plan phase
 
-При находке план-триажа `IMPORTANT: config file ... needs updating` aimerge SHALL предложить исполнение через существующий etcupdate-канал: разбор конкретного файла (оставить/выбросить/смержить с обоснованием) и атомарное применение по файлу с бэкапами etcupdate. Применение SHALL требовать согласия в интерактивном запуске (consent-диалог/гейт) и не выполняться автоматически в неинтерактиве — там находка печатается в отчёте без действий. Настройка `etc_update_after_build` на эту ветку не влияет: она управляет пост-сборочной обработкой config-protect.
+When plan triage finds `IMPORTANT: config file ... needs updating` aimerge SHALL propose execution through the existing etcupdate channel: analysis of the specific file (keep/discard/merge with a rationale) and atomic per-file application with etcupdate backups. Application SHALL require consent in an interactive run (consent dialogue/gate) and SHALL NOT run automatically when non-interactive — there the finding is printed in the report without actions. The `etc_update_after_build` setting does not affect this branch: it governs post-build config-protect handling.
 
-#### Scenario: Исполняемый вариант из план-фазы
+#### Scenario: An executable option from the plan phase
 
-- **WHEN** план-фаза показала `IMPORTANT: config file '/etc/portage/package.env/lto' needs updating`, запуск интерактивный
-- **THEN** среди исполняемых вариантов есть применение обновления этого файла с обоснованием и бэкапом; до согласия файл не тронут
+- **WHEN** the plan phase showed `IMPORTANT: config file '/etc/portage/package.env/lto' needs updating`, the run is interactive
+- **THEN** among the executable options is applying this file's update with a rationale and a backup; before consent the file is untouched
 
-#### Scenario: Неинтерактив не применяет
+#### Scenario: Non-interactive does not apply
 
-- **WHEN** та же находка получена с `--noninteractive`
-- **THEN** файл не изменён, находка отражена в отчёте прогона
+- **WHEN** the same finding was obtained with `--noninteractive`
+- **THEN** the file is unchanged, the finding is reflected in the run report
 
-#### Scenario: Отдельно от post-build опции
+#### Scenario: Separate from the post-build option
 
-- **WHEN** `etc_update_after_build` выключен, а в план-фазе есть находка needs updating
-- **THEN** исполняемый вариант план-фазы доступен (в интерактиве по согласию) — опция его не блокирует
+- **WHEN** `etc_update_after_build` is disabled and the plan phase has a needs updating finding
+- **THEN** the executable plan-phase option is available (in interactive mode by consent) — the option does not block it
