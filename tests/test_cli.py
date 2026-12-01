@@ -911,3 +911,52 @@ def test_consent_channel_crash_never_kills_the_run(emerge_stub, ok_compat, monke
     assert "'Response' object has no attribute 'get'" in err
     assert err.count("merge the queue as shown") == 2  # menu came back after it
     assert all(any(a in ("--pretend", "-p") for a in c) for c in calls())
+
+
+def test_noninteractive_ask_with_config_protect_reads_no_stdin(emerge_stub, ok_compat,
+                                                              monkeypatch, tmp_path, capsys):
+    """spec: agent-loop-consent "Question-free modes request no input" — the
+    reported case is a terminal on stdin plus --noninteractive: the etc-config
+    confirmation used to read it anyway. Here any read of stdin is a failure,
+    and the file is left as etc-update left it."""
+    binary, calls = emerge_stub
+    etc = tmp_path / "etc"
+    etc.mkdir()
+    (etc / "sshd_config").write_text("OLD\n")
+    (etc / "._cfg0000_sshd_config").write_text("NEW\n")
+
+    def _boom(prompt=""):
+        raise AssertionError("--noninteractive must not read stdin, terminal or not")
+
+    monkeypatch.setattr(builtins, "input", _boom)
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)  # the reported setup
+    monkeypatch.setenv("EMERGE_STUB_PRETEND_RC", "0")  # the plan resolves; the merge fails
+    monkeypatch.setenv("EMERGE_STUB_RC", "1")
+    monkeypatch.setenv("EMERGE_STUB_ERR",
+                       f" * Protected config file '{etc / 'sshd_config'}'\n"
+                       f">>> {etc / '._cfg0000_sshd_config'}\n")
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"endpoint": "http://x/v1", "agent": {"web_access": False}}))
+
+    class Decider:
+        """One LLM answer: merge the protected file, no network docs needed."""
+
+        def chat(self, messages, tools=None, temperature=0.2):
+            return json.dumps({"action": "merge", "reason": "keep the admin port",
+                               "citations": ["sshd_config.5: Port"], "merged_text": "MERGED\n"})
+
+    monkeypatch.setattr(cli, "LLMClient", lambda c, **kw: Decider())
+    audit = tmp_path / "audit.jsonl"
+    rc = cli.main(["--noninteractive", "--i-understand-the-risks", "-a", "sys-apps/foo"],
+                  emerge_binary=binary, config_path=str(cfg), runs_dir=str(tmp_path),
+                  plan_fn=lambda a, s: None, audit_path=str(audit))
+    assert rc == 1  # emerge's own code, unchanged by the skipped questioning
+    err = capsys.readouterr().err
+    assert "config-protect detected" in err and "no question (question-free run)" in err
+    # responsibility mode is the branch that applies the decision unasked: the
+    # file changed, and it changed without a single read of stdin
+    assert (etc / "sshd_config").read_text() == "MERGED\n"
+    assert calls()[-1] == ["sys-apps/foo"]
+    decisions = [json.loads(line) for line in audit.read_text().splitlines()]
+    etc_entry = [e for e in decisions if e.get("kind") == "etc-config"]
+    assert [e["decision"] for e in etc_entry] == ["apply"]

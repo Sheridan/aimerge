@@ -688,11 +688,54 @@ def _pkg_docs(sandbox, path: str) -> list[tuple[str, str]]:
     return [(r["url"], r["content"])]
 
 
+def _etc_question_free(run, path: str, decision: dict, *, audit_path: str | None = None,
+                       audit_fn=gate_mod.audit) -> dict:
+    """Stand-in for the per-file question in a question-free run (design D1): the
+    autonomy matrix decides instead of asking, the audit line is written either
+    way, and an audit that could not be written fail-closes to keep-current under
+    --noninteractive. A config file has no queue level, so its tiers are the empty
+    set — unknown, never a licence to relax (spec: agent-loop-consent
+    "Question-free modes request no input", risk-tiers fail-closed levels)."""
+    mode = dict(getattr(run, "mode", None) or {})
+    audit_path = audit_path or gate_mod.AUDIT_PATH  # resolved late so tests can redirect it
+    variant = gate_mod.Variant(
+        key="etc-config",
+        title=f"apply the LLM decision ({decision['action']}) to {path}",
+        risks=["a config file an update wants to replace"],
+        kind="etc-config",
+        tiers=(),
+    )
+    verdict, reason = gate_mod.autonomy_decision(mode, variant)
+    apply_it = verdict == gate_mod.AUTO
+    if not audit_fn(
+        {"mode": mode, "variant": variant.key, "kind": variant.kind, "path": path,
+         "llm_action": decision["action"], "decision": "apply" if apply_it else "skipped",
+         "autonomy": verdict, "reason": reason},
+        audit_path,
+    ):
+        if mode.get("noninteractive"):
+            apply_it, verdict = False, gate_mod.DENY
+            reason += " (decision audit unwritable: fail-closed)"
+        else:
+            print(ui.warn("decision audit could not be written"), file=sys.stderr)
+    print(ui.info(f"no question (question-free run): {path} -> "
+                  f"{decision['action'] if apply_it else 'keep current'} "
+                  f"[{verdict}: {reason}]"), file=sys.stderr)
+    if apply_it:
+        return decision
+    return {"action": "keep-current", "reason": reason, "citations": ["autonomy-gate"]}
+
+
 def _etc_flow(run, config_path, *, llm=True, input_fn=input, client_factory=None,
-              verbose=False, paths=None, require_after_build: bool = True) -> None:
+              verbose=False, paths=None, require_after_build: bool = True,
+              interactive: bool = True, audit_path: str | None = None,
+              audit_fn=gate_mod.audit) -> None:
     """config-protect handling. `require_after_build=False` is the plan-phase
     `needs updating` entry: an explicit consented finding, independent of the
-    etc_update_after_build policy flag (spec: etc-update-llm)."""
+    etc_update_after_build policy flag (spec: etc-update-llm). `interactive=False`
+    is a question-free run (-p, --noninteractive, no terminal on stdin): nothing
+    reads stdin, the autonomy matrix decides and the decision is audited (design
+    D1)."""
     try:
         cfg = load_config(config_path)
     except (ConfigError, FileNotFoundError):
@@ -738,16 +781,22 @@ def _etc_flow(run, config_path, *, llm=True, input_fn=input, client_factory=None
               file=sys.stderr)
         for c in decision.get("citations", []):
             print(ui.info(f"  cite: {c}"), file=sys.stderr)
-        try:
-            ans = input_fn(ui.prompt("Apply LLM decision [Y/n/c=override action[:file]]? ")).strip()
-            decision = etcupdate.parse_override(ans, decision)
-        except EOFError:
-            decision = {"action": "keep-current", "reason": "no input", "citations": ["prompt-eof"]}
-        except ValueError as exc:
-            print(ui.warn(f"bad override ({exc}); keeping current"), file=sys.stderr)
-            decision = {"action": "keep-current", "reason": "bad override", "citations": ["user"]}
-        # deliberate: per-file consent already happened above via
-        # input_fn/parse_override; apply_decision requires the keyword gate
+        if interactive:
+            try:
+                ans = input_fn(ui.prompt("Apply LLM decision [Y/n/c=override action[:file]]? ")).strip()
+                decision = etcupdate.parse_override(ans, decision)
+            except EOFError:
+                decision = {"action": "keep-current", "reason": "no input", "citations": ["prompt-eof"]}
+            except ValueError as exc:
+                print(ui.warn(f"bad override ({exc}); keeping current"), file=sys.stderr)
+                decision = {"action": "keep-current", "reason": "bad override", "citations": ["user"]}
+        else:
+            # question-free run: the matrix decides, stdin is never read (design D1)
+            decision = _etc_question_free(run, newp, decision,
+                                          audit_path=audit_path, audit_fn=audit_fn)
+        # deliberate: per-file consent already happened above — via
+        # input_fn/parse_override interactively, via the autonomy matrix and its
+        # audit line otherwise; apply_decision requires the keyword gate
         res = etcupdate.apply_decision(newp, decision, confirm_fn=lambda _p: True)
         print(ui.info(f"etc-update applied={res['applied']} action={res['action']}"), file=sys.stderr)
 
@@ -1208,7 +1257,8 @@ def main(
                 _etc_flow(run, config_path,
                           llm=consent_analyze is not None,
                           verbose=verbose, paths=[pending],
-                          require_after_build=False)
+                          require_after_build=False, interactive=interactive,
+                          audit_path=audit_path)
             run.consent_repairs.append({"variant": spec.key, "action": act})
 
         def _consent_replan():
@@ -1376,9 +1426,10 @@ def main(
             executor=rollback_executor,
         )
         if ask:
-            _etc_flow(run, config_path, verbose=verbose)
+            _etc_flow(run, config_path, verbose=verbose, interactive=interactive,
+                      audit_path=audit_path)
         else:
-            _etc_flow(run, config_path, llm=False)
+            _etc_flow(run, config_path, llm=False, interactive=interactive)
     state.save_run(run, runs_dir)
     return rc
 

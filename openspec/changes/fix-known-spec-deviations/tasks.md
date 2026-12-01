@@ -3,15 +3,15 @@
 ## 1. No input in question-free modes (design D1, spec: agent-loop-consent "Question-free modes
 request no input")
 
-- [ ] 1.1 `cli._etc_flow(..., interactive: bool = True)`: the per-file question runs only when
+- [x] 1.1 `cli._etc_flow(..., interactive: bool = True)`: the per-file question runs only when
       `interactive`; both call sites (`cli.py:1208` plan phase, `cli.py:1379` post-incident) pass
       the value derived from `interactive`/`mode.noninteractive`
-- [ ] 1.2 Question-free branch: `gate.Variant(key="etc-config", kind="etc-config", tiers=…)` ->
+- [x] 1.2 Question-free branch: `gate.Variant(key="etc-config", kind="etc-config", tiers=…)` ->
       `gate.autonomy_decision`, `AUTO` applies the LLM decision, `ASK`/`DENY` keep the current
       file; stderr states that no question was asked, the file and the action taken
-- [ ] 1.3 Audit line in both branches through `gate.audit`; unwritable audit under
+- [x] 1.3 Audit line in both branches through `gate.audit`; unwritable audit under
       `--noninteractive` degrades to keep-current (fail-closed), never to an unrecorded write
-- [ ] 1.4 Tests: `--noninteractive -a` with a `config-protect` incident never reads stdin
+- [x] 1.4 Tests: `--noninteractive -a` with a `config-protect` incident never reads stdin
       (`input_fn` that raises when called), responsibility mode applies, plain noninteractive
       keeps the file, interactive path and its EOF/override rules unchanged
 - [ ] 1.5 Guard test: no `input(`/`input_fn` call reachable from a question-free run — a

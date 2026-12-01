@@ -368,3 +368,74 @@ def test_etc_live_replay_sshd_fixture():
         except AssertionError as exc:
             last = exc
     raise last
+
+
+# --- question-free runs: the matrix decides, stdin stays closed (design D1) ---
+
+
+def _qfree_run(etc, mode):
+    return type("R", (), {"incident": incident_for(etc), "mode": mode})()
+
+
+def _merge_client():
+    return FakeClient({"action": "merge", "reason": "keep admin port",
+                       "citations": ["doc: x"],
+                       "merged_text": "Port 2222\nPermitRootLogin yes\nKexAlgorithms x\n"})
+
+
+def _no_input(prompt=""):
+    raise AssertionError("a question-free run must not read stdin")
+
+
+def test_etc_flow_question_free_never_reads_stdin(tmp_path, capsys):
+    """spec: agent-loop-consent "Question-free modes request no input" — the
+    etc-config confirmation is replaced by the autonomy matrix and its audit
+    line; the file is left untouched when the matrix will not act unasked."""
+    cfg, etc = _cfg_dir(tmp_path)
+    audit = tmp_path / "audit.jsonl"
+    _etc_flow(_qfree_run(etc, {"noninteractive": True}), str(cfg), llm=True,
+              input_fn=_no_input, client_factory=lambda c, **kw: _merge_client(),
+              interactive=False, audit_path=str(audit))
+    err = capsys.readouterr().err
+    assert "no question" in err and "keep current" in err
+    assert (etc / "sshd_config").read_text() == "Port 2222\nPermitRootLogin yes\n"
+    assert (etc / "._cfg0000_sshd_config").exists()  # nothing consumed, nothing merged
+    entry = json.loads(audit.read_text())
+    assert entry["kind"] == "etc-config" and entry["decision"] == "skipped"
+
+
+def test_etc_flow_question_free_responsibility_applies_decision(tmp_path, capsys):
+    """--i-understand... is the only way an unattended run acts on the decision."""
+    cfg, etc = _cfg_dir(tmp_path)
+    audit = tmp_path / "audit.jsonl"
+    _etc_flow(_qfree_run(etc, {"noninteractive": True, "responsibility": True}), str(cfg),
+              llm=True, input_fn=_no_input, client_factory=lambda c, **kw: _merge_client(),
+              interactive=False, audit_path=str(audit))
+    err = capsys.readouterr().err
+    assert "-> merge" in err
+    assert (etc / "sshd_config").read_text() == "Port 2222\nPermitRootLogin yes\nKexAlgorithms x\n"
+    assert not (etc / "._cfg0000_sshd_config").exists()
+    assert json.loads(audit.read_text())["decision"] == "apply"
+
+
+def test_etc_flow_question_free_without_noninteractive_keeps_current(tmp_path, capsys):
+    """-p and a closed stdin are question-free too, but they are not autonomous:
+    the matrix says ASK, and ASK with nobody to ask leaves the file alone."""
+    cfg, etc = _cfg_dir(tmp_path)
+    _etc_flow(_qfree_run(etc, {}), str(cfg), llm=True, input_fn=_no_input,
+              client_factory=lambda c, **kw: _merge_client(), interactive=False,
+              audit_path=str(tmp_path / "audit.jsonl"))
+    err = capsys.readouterr().err
+    assert "keep current [ask" in err and "fail-closed" not in err
+    assert (etc / "sshd_config").read_text() == "Port 2222\nPermitRootLogin yes\n"
+
+
+def test_etc_flow_question_free_unwritable_audit_fails_closed(tmp_path, capsys):
+    cfg, etc = _cfg_dir(tmp_path)
+    _etc_flow(_qfree_run(etc, {"noninteractive": True, "responsibility": True}), str(cfg),
+              llm=True, input_fn=_no_input, client_factory=lambda c, **kw: _merge_client(),
+              interactive=False, audit_path=str(tmp_path / "audit.jsonl"),
+              audit_fn=lambda entry, path: False)
+    err = capsys.readouterr().err
+    assert "fail-closed" in err and "keep current" in err
+    assert (etc / "sshd_config").read_text() == "Port 2222\nPermitRootLogin yes\n"
