@@ -61,12 +61,12 @@ ladder")
 
 ## 4. Generated prompt writer (design D4, spec: config-prompts "Prompt layout")
 
-- [ ] 4.1 `prompts.ENV_GENERATED_DIR = "AIMERGE_GENERATED_PROMPTS_DIR"` resolved in
+- [x] 4.1 `prompts.ENV_GENERATED_DIR = "AIMERGE_GENERATED_PROMPTS_DIR"` resolved in
       `prompts.write_generated`'s default directory selection
-- [ ] 4.2 `agent.IncidentAgent` writes the assembled system prompt once per process through
+- [x] 4.2 `agent.IncidentAgent` writes the assembled system prompt once per process through
       `prompts.write_generated`; `OSError` becomes one `ui.warn` line, the run continues with the
       same prompt and an unchanged exit code
-- [ ] 4.3 Tests: the file exists after a run that consulted the model and matches the prompt that
+- [x] 4.3 Tests: the file exists after a run that consulted the model and matches the prompt that
       was sent; a second run replaces it (one file per directory); a read-only directory warns once
       and does not fail the run
 
