@@ -8,6 +8,11 @@ schema: spec-driven
 #   context: |
 #     Designs and tasks must cover Windows, macOS, and Linux
 #     Write all artifacts in Spanish
+context: |
+  Write every OpenSpec artifact (proposal, specs, design, tasks) and every file under
+  openspec/specs/ in English; only openspec/changes/archive/ predates this rule.
+  Repository documentation and code comments are English as well; the localized runtime
+  strings of the bilingual UI layer are the single exception.
 
 # Per-artifact rules (optional)
 # Add custom rules for specific artifacts.
