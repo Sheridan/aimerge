@@ -87,7 +87,7 @@ def test_near_prefix_alias_is_not_mine():
 
 
 def test_every_flag_mentioned_in_text_is_recognised():
-    """Подсказки не должны водить пользователя в тупик: оба имени реальны."""
+    """Hints must not lead the user into a dead end: both names are real."""
     import inspect
     import re
 

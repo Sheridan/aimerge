@@ -194,7 +194,7 @@ def test_no_ceiling_researches_the_whole_queue():
 
 def test_a_plan_without_a_model_is_not_rationed_and_asks_nothing():
     """No client, no ceiling, no question: the conservative fallback is as silent as
-    it has always been (spec: «Модель недоступна — смета не врёт»)."""
+    it has always been (spec: progress-logging "Plan risk-tiering progress")."""
     announce = Collector()
     entries = classify_queue(QUEUE[:3], TierService(None, cache_path=None),
                              budget=TierBudget(max_calls=1, max_seconds=0),
@@ -268,7 +268,7 @@ def test_the_question_is_asked_in_the_operator_language():
     ("остальное rest", "Russian", ("declare", 5, [])),
     ("это boot", "Russian", ("declare", 1, [])),
     ("tier 3", "English", ("declare", 3, [])),
-    # a package of the plan is recognized by `категория/имя` as well as by its CPV
+    # a package of the plan is recognized by `cat/pkg` as well as by its CPV
     ("app-misc/p3 это boot", "Russian", ("declare", 1, ["app-misc/p3-1.0"])),
     ("app-misc/p3-1.0 — boot", "Russian", ("declare", 1, ["app-misc/p3-1.0"])),
     # a package outside this plan is not an address: nothing is decided, asked again
@@ -415,7 +415,8 @@ def test_a_batch_never_overspends_the_granted_calls():
 def test_a_reply_about_several_packages_becomes_no_level(tmp_path):
     """Regression on the measured batch: an answer that speaks for the whole queue is
     not an answer about this package, and it must not be paid for with a level or a
-    cache record (spec: «Ответ по батчу не становится уровнем»)."""
+    cache record (spec: risk-tiers "Package tier is defined by the response about
+    that package")."""
     cache = tmp_path / "tiers.json"
     reply = ('{"packages": [{"package": "app-misc/p0-1.0", "tier": 5, "reason": "leaf"}, '
              '{"package": "app-misc/p1-1.0", "tier": 5, "reason": "leaf"}]}')
@@ -439,7 +440,7 @@ def test_a_buried_answer_is_not_dug_out_either(tmp_path):
 def test_a_capped_plan_is_never_read_as_an_autonomous_one():
     """The ceiling may shorten the research, never make an unresearched plan look
     safe: the matrix the CLI asks is the same one, and the fallback level is named in
-    its refusal (spec: «Автономность за потолком остаётся fail-closed»)."""
+    its refusal (spec: risk-tiers "Model calls are bounded by a run ceiling")."""
     entries = classify_queue(QUEUE, service(FakeClient()),
                              budget=TierBudget(max_calls=2, max_seconds=0),
                              ask=None, announce=Collector())
@@ -477,8 +478,8 @@ def test_a_plan_of_one_source_does_not_repeat_itself():
 
 def test_the_result_names_the_unresearched_packages():
     """The consequence, not only the distribution: a plan that ran into the ceiling
-    says how many packages sit at the conservative level (spec: progress-logging,
-    «Неразобранные видны в итоге»)."""
+    says how many packages sit at the conservative level (spec: progress-logging
+    "Estimate distinguishes analysis methods")."""
     plan = plan_mod.Plan(entries=[plan_mod.PlanEntry("app-misc/a-1.0", 3, "llm"),
                                   plan_mod.PlanEntry("app-misc/b-1.0", 1, "fallback"),
                                   plan_mod.PlanEntry("app-misc/c-1.0", 1, "fallback")])

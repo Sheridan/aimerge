@@ -158,7 +158,7 @@ def test_limit_exhausted_is_a_distinguishable_llm_error():
 
 
 def test_truncated_answer_raises_limit_exhausted_not_final_answer():
-    # spec «Ответ обрезан на лимите»: never published as a finished proposal
+    # never published as a finished proposal (spec: agent-loop-consent "Token limit exhaustion")
     client = ScriptedLoopClient([Response(content="half an idea", finish_reason="length")])
     msgs = [{"role": "user", "content": "analyze"}]
     with pytest.raises(LimitExhausted) as ei:
@@ -295,7 +295,7 @@ def test_verbose_dumps_human_readable_request_masks_key(monkeypatch):
 
 
 def test_verbose_dump_plain_in_pipe(monkeypatch):
-    # spec «Дамп не мешает окружению прогона»: redirected stderr is plain
+    # redirected stderr is plain (spec: progress-logging "Human-readable request dump")
     seen = {}
     _stub_urlopen(monkeypatch, seen)
     buf = io.StringIO()  # non-TTY

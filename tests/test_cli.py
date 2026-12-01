@@ -219,7 +219,7 @@ def test_changelog_bypasses_version_gate(emerge_stub, monkeypatch, capsys, tmp_p
     assert "incompatible" not in err.lower()
 
 
-# --- verbose / reasoning visibility (spec: config-prompts «Вывод рассуждений») ---
+# --- verbose / reasoning visibility (spec: config-prompts "Reasoning output") ---
 
 
 def test_verbose_cluster_keeps_v_for_emerge(emerge_stub, ok_compat, monkeypatch, tmp_path):
@@ -538,7 +538,8 @@ def test_meta_version_never_needs_systemd(tmp_path):
 
 
 def test_plain_world_doctor_stderr_stdout_clean(emerge_stub, ok_compat, tmp_path, capfd):
-    """run-reporting «Обычный запуск без флагов»: doctor в stderr, stdout — только emerge."""
+    """Plain launch (spec: run-reporting "Automatic doctor"): doctor on stderr,
+    stdout carries only emerge."""
     from aimerge.plan import Plan, PlanEntry
 
     binary, calls = emerge_stub
@@ -571,7 +572,7 @@ def _pretend_stub(tmp_path, text):
 
 
 def test_plan_reuses_pretend_output_no_resolver(tmp_path, ok_compat, capfd):
-    """avoid-double-resolve: план строится из перехваченного -p вывода, фолбэк-резолвер не зван."""
+    """avoid-double-resolve: plan built from captured -p output, fallback resolver unused."""
     pretend = (
         "These are the packages that would be merged, in order:\n\n"
         "Calculating dependencies... done!\n"
@@ -643,7 +644,7 @@ def test_mutation_gate_unwritable_audit_fails_closed(tmp_path):
 
 
 def test_mutation_gate_unwritable_audit_warns_interactively(tmp_path, capfd):
-    # AUTO (responsibility) + неписьемый аудит: предупреждение, не запрет
+    # AUTO (responsibility) + an unwritable audit: a warning, not a refusal
     allowed, _ = cli._mutation_gate(Mode(responsibility=True), _plan(1),
                                     audit_fn=lambda e, p: False)
     assert allowed
@@ -833,7 +834,8 @@ def test_rollback_mode_no_points_is_error(emerge_stub, ok_compat):
 
 
 def test_rollback_mode_snapshot_case_prints_offline_instructions(tmp_path, ok_compat, monkeypatch, capfd):
-    """Недоступный онлайн-откат жив: снимок — инструкция, ФС не тронута."""
+    """The offline path is live (spec: system-rollback "Online rollback unavailable"):
+    the snapshot prints instructions, the filesystem is untouched."""
     monkeypatch.setattr(builtins, "input", lambda p="": "y")
     seen = []
     rc = cli.main(["--rollback"], emerge_binary=str(tmp_path / "never"),

@@ -232,7 +232,7 @@ def test_activity_lines_go_to_stderr_only(capsys):
 
 def test_stdout_redirected_to_a_file_stays_empty(tmp_path, capsys):
     """The mutation run passes emerge's stdout through; the tiering loop must not
-    put a single byte there (spec: «stdout мутационного прогона чист»)."""
+    put a single byte there (spec: progress-logging "Plan risk-tiering progress")."""
     log = tmp_path / "emerge-stdout.txt"
     with log.open("w") as handle, contextlib.redirect_stdout(handle):
         classify_queue(["app-misc/odd-1.0", "app-misc/other-1.0"],

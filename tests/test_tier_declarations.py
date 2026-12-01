@@ -308,7 +308,7 @@ def test_a_leaf_record_is_cached_as_a_rule_answer(tmp_path):
 def test_the_rule_answers_on_a_host_without_a_model(tmp_path):
     """The rule reads the host, not the endpoint: without a client a provable leaf
     keeps its `rest` instead of the conservative default, and the answer is cached
-    like any other (spec: «Хвост закрывается без обращения к модели»)."""
+    like any other (spec: risk-tiers "Heuristic layer closes a distinguishable tail")."""
     cache = tmp_path / "tiers.json"
     svc = TierService(None, cache_path=cache)
     found = svc.classify("app-misc/yazi-0.4.3", evidence=PackageEvidence(cpv="app-misc/yazi-0.4.3"),
@@ -388,14 +388,15 @@ def test_declared_packages_are_closed_before_anything_else(tmp_path):
                                       svc, context=context, announce=announce)
     assert context.asked == ["app-misc/other-1.0"]
     assert [e.tier_source for e in entries] == ["declared", "heuristic"]
-    # nothing is left for the model, so nothing is promised to it (spec: «Кэш закрыл
-    # план молча», now including a plan the operator declared away)
+    # nothing is left for the model, so nothing is promised to it (spec:
+    # progress-logging "Plan risk-tiering progress"), now including a plan the
+    # operator declared away
     assert announce == []
 
 
 def test_the_cache_read_is_not_offered_to_the_rule(tmp_path):
     """A cached level is a measurement of this host and wins over a rule that could
-    only relax it (spec: «Подсказка и кэш остаются приоритетнее»)."""
+    only relax it (spec: risk-tiers "Heuristic layer closes a distinguishable tail")."""
     cache = tmp_path / "tiers.json"
     context = LeafContext()
     ev = plan_mod.collect_evidence(["app-misc/odd-1.0"], context)["app-misc/odd-1.0"]

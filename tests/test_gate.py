@@ -97,8 +97,8 @@ def test_variant_without_levels_is_not_rest_by_default():
 
 
 def test_interactive_mixed_queue_still_asks():
-    # spec: agent-loop-consent «Интерактив не ухудшается»: tightening noninteractive
-    # must not add a question to the interactive consent flow
+    # spec: agent-loop-consent "Autonomy check before mutations": interactive must
+    # not degrade — tightening noninteractive adds no question to the consent flow
     verdict, reason = autonomy_decision({}, Variant("m", "t", kind="merge", tiers=(1, 5)))
     assert verdict == ASK and "human" in reason
 
@@ -238,7 +238,7 @@ def test_unaffirmed_variants_have_no_system_effect():
 
 
 def test_risk_alias_mode_equals_long_flag():
-    """wire-risk-flag: псевдоним — ровно тот же вход матрицы, что длинный флаг."""
+    """wire-risk-flag: the alias is exactly the same matrix input as the long flag."""
     import dataclasses
 
     from aimerge.flags import parse_own_flags

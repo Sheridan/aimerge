@@ -163,7 +163,8 @@ def test_protection_failure_denied_aborts_before_merge(emerge_stub, ok_compat, m
 
 
 def test_protection_precedes_confirmation(emerge_stub, ok_compat, monkeypatch, tmp_path):
-    """system-rollback «Триггер защиты»: точка создаётся до ответа на «Proceed?»."""
+    """system-rollback "Protection trigger before installation": the restore point
+    is created before the answer to "Proceed?"."""
     binary, calls = emerge_stub
     order = []
     monkeypatch.setattr(builtins, "input", lambda prompt="": (order.append("asked"), "n")[1])
@@ -287,8 +288,8 @@ def test_incident_consults_agent_and_prints_proposal(emerge_stub, ok_compat, mon
 
 def test_agent_limit_exhaustion_is_not_unavailable(emerge_stub, ok_compat, monkeypatch,
                                                    tmp_path, capsys):
-    """M13: исчерпание лимита — не сбой эндпоинта: ни «agent unavailable»,
-    ни изменения исходного кода завершения emerge."""
+    """M13: limit exhaustion is not an endpoint failure: no "agent unavailable",
+    no change to emerge's original exit code."""
     from aimerge.llm import LimitExhausted
 
     binary, calls = emerge_stub
@@ -310,7 +311,7 @@ def test_agent_limit_exhaustion_is_not_unavailable(emerge_stub, ok_compat, monke
         protect_fn=lambda run, plan: Protection(run_id=run.run_id),
         agent_fn=limit_agent,
     )
-    assert rc == 1  # исходный код сбоя emerge не тронут
+    assert rc == 1  # emerge's original exit code untouched
     err = capsys.readouterr().err
     assert "agent limit exhausted" in err
     assert "agent unavailable" not in err
@@ -318,8 +319,8 @@ def test_agent_limit_exhaustion_is_not_unavailable(emerge_stub, ok_compat, monke
 
 def test_agent_limit_noninteractive_cli_audits_and_never_asks(emerge_stub, ok_compat,
                                                               monkeypatch, tmp_path, capsys):
-    """Сценарий «Исчерпание лимита в неинтерактиве» сквозём через CLI: вопрос не
-    задаётся, в decisions.log — запись, код выхода прежний."""
+    """Scenario (spec: agent-loop-consent "Limit exhaustion in noninteractive mode")
+    end-to-end through the CLI: no question, a decisions.log entry, same exit code."""
     binary, calls = emerge_stub
     monkeypatch.setenv("EMERGE_STUB_ERR", "sandbox: write access denied: /usr/share/x")
     monkeypatch.setenv("EMERGE_STUB_RC", "1")
@@ -707,7 +708,8 @@ class _JsonDigestClient:
 
 def test_ask_degraded_plan_reports_before_merge(emerge_stub, ok_compat, monkeypatch, tmp_path, capsys):
     """Mutation mode keeps asking exactly as before: the degraded report is an
-    extra advisory block, «y» still merges (spec: plan-triage)."""
+    extra advisory block, "y" still merges
+    (spec: plan-triage "Report in mutating modes before questions")."""
     binary, calls = emerge_stub
     monkeypatch.setenv("EMERGE_STUB_ERR", DEGRADED_STUB_ERR)
     asked = []
@@ -932,7 +934,7 @@ def test_post_run_changelog_not_called_on_failure(emerge_stub, ok_compat, monkey
 
 
 def test_ask_pretend_records_plan_and_never_merges(emerge_stub, ok_compat, monkeypatch, tmp_path, capsys):
-    """cli-compat «Связка -a -p не устанавливает»: план сохраняется, merge нет."""
+    """cli-compat "--pretend dominance over --ask": the plan is saved, no merge."""
     import builtins
 
     from aimerge.plan import Plan, PlanEntry
@@ -953,7 +955,7 @@ def test_ask_pretend_records_plan_and_never_merges(emerge_stub, ok_compat, monke
 
 
 def test_ask_pretend_plan_failure_persists_incident(emerge_stub, ok_compat, monkeypatch, tmp_path):
-    """cli-compat «Кластер -ap»/провал плана: incident plan-failed, rc передан."""
+    """cli-compat "--pretend dominance over --ask": plan fails, incident plan-failed, rc passed."""
     binary, calls = emerge_stub
     monkeypatch.setenv("EMERGE_STUB_PRETEND_RC", "7")
     runs = tmp_path / "runs"
@@ -967,7 +969,7 @@ def test_ask_pretend_plan_failure_persists_incident(emerge_stub, ok_compat, monk
 
 
 def test_plain_protect_before_merge_tier1(emerge_stub, ok_compat, monkeypatch, tmp_path):
-    """system-rollback: обычный запуск защищает tier<=4 до merge, без вопросов."""
+    """system-rollback: a plain run protects tier<=4 before merge, no questions."""
     binary, calls = emerge_stub
     import builtins
 
@@ -988,8 +990,8 @@ def test_plain_protect_before_merge_tier1(emerge_stub, ok_compat, monkeypatch, t
 
 
 def test_noninteractive_tier1_blocked_before_mutations(emerge_stub, ok_compat, tmp_path):
-    """wire-autonomy-gate: plain неинтерактив tier 1 — остановка до мутаций, rc 7,
-    точка защищённости вычищена, решение в аудите."""
+    """wire-autonomy-gate: plain noninteractive tier 1 — stopped before mutations,
+    rc 7, the protection point dropped, the decision in the audit."""
     binary, calls = emerge_stub
     audit = tmp_path / "decisions.log"
     order = []
@@ -1003,8 +1005,8 @@ def test_noninteractive_tier1_blocked_before_mutations(emerge_stub, ok_compat, t
                                       Protection(run_id=run.run_id, archive_dir="/tmp/a"))[1],
         cleanup_fn=lambda prot: (order.append("cleanup"), ["dropped"])[1],
     )
-    assert rc == 7  # не код emerge — отдельный код отказа гейта
-    assert calls() == [["sys-libs/glibc", "--pretend"]]  # merge не стартовал
+    assert rc == 7  # not emerge's code — a separate gate-refusal exit code
+    assert calls() == [["sys-libs/glibc", "--pretend"]]  # merge never started
     assert order == ["protect", "cleanup"]  # created point dropped on refusal
     import json
 
@@ -1028,7 +1030,8 @@ def test_plain_rest_tier_skips_protect(emerge_stub, ok_compat, tmp_path):
 
 
 def test_plain_plan_fn_crash_protects_unconditionally(emerge_stub, ok_compat, tmp_path, capsys):
-    """D4: тиры недоступны -> точка запрошена безусловно; сбой точки -> rc 5 (noninteractive)."""
+    """D4: tiers unavailable -> point requested unconditionally;
+    point failure -> rc 5 (noninteractive)."""
     binary, calls = emerge_stub
 
     def crash(args, tiers):
@@ -1052,7 +1055,7 @@ def test_plain_plan_fn_crash_protects_unconditionally(emerge_stub, ok_compat, tm
 
 
 def test_resume_rerun_plan_failure_keeps_incident_state(emerge_stub, ok_compat, monkeypatch, tmp_path):
-    """Повторный провал плана на уже INCIDENT-ране: без IllegalTransition-краша."""
+    """Another plan failure on an already-INCIDENT run: no IllegalTransition crash."""
     binary, calls = emerge_stub
     monkeypatch.setenv("EMERGE_STUB_PRETEND_RC", "3")
     run = state.new_run(["sys-apps/foo"], Mode(noninteractive=True))
@@ -1074,7 +1077,7 @@ def test_resume_rerun_plan_failure_keeps_incident_state(emerge_stub, ok_compat, 
 
 
 def test_alias_risk_flag_full_auto_merge(emerge_stub, ok_compat, tmp_path):
-    """e2e: --noninteractive --i-understand-the-risks -a автономен; emerge флага не видел."""
+    """e2e: --noninteractive --i-understand-the-risks -a is autonomous; emerge never saw it."""
     binary, calls = emerge_stub
     rc = cli.main(
         ["--noninteractive", "--i-understand-the-risks", "-a", "app-misc/foo"],
@@ -1093,7 +1096,8 @@ def _failing_stub_env(monkeypatch):
 
 
 def test_merge_failure_tier1_tty_offer_restores(emerge_stub, ok_compat, monkeypatch, tmp_path):
-    """system-rollback: сбой tier≤4 с точкой + TTY-согласие → откат исполнен, задокументирован."""
+    """system-rollback: tier<=4 failure with a point + TTY consent -> rollback
+    executed and documented."""
     binary, calls = emerge_stub
     _failing_stub_env(monkeypatch)
     monkeypatch.setattr(builtins, "input", lambda p="": "y")
@@ -1107,7 +1111,7 @@ def test_merge_failure_tier1_tty_offer_restores(emerge_stub, ok_compat, monkeypa
         protect_fn=lambda run, plan: prot,
         rollback_executor=lambda p: seen.append(p.archive_dir),
     )
-    assert rc == 1  # код emerge сохраняется
+    assert rc == 1  # emerge's exit code is preserved
     assert seen == ["/tmp/point"]
     run = next(tmp_path.glob("*.json"))
     assert json.loads(run.read_text())["rollback"] == "restored"
@@ -1129,12 +1133,12 @@ def test_merge_failure_offer_declined_keeps_artifacts(emerge_stub, ok_compat, mo
         rollback_executor=lambda p: restored.append(1),
     )
     assert rc == 1
-    assert restored == [] and cleaned == []  # отказ: ничего не восстановлено, артефакты целы
+    assert restored == [] and cleaned == []  # refusal: nothing restored, artifacts intact
 
 
 def test_merge_failure_noninteractive_hints_without_restoring():
-    """Seam-тест: noninteractive без флага — только подсказка, артефакты целы.
-    (Через main этот случай недостижим: гейт автономности не пустит tier≤4 merge.)"""
+    """Seam test: noninteractive without the flag — a hint only, artifacts intact.
+    (Unreachable through main: the autonomy gate will not let a tier<=4 merge run.)"""
     from aimerge.cli import _offer_rollback
     from aimerge.flags import Mode
     from aimerge.state import RunState
@@ -1162,13 +1166,13 @@ def test_merge_failure_rest_tier_has_no_offer(emerge_stub, ok_compat, monkeypatc
         plan_fn=lambda a, s: Plan(entries=[PlanEntry("app-misc/foo-1.0", 5, "hint")]),
         rollback_fn=lambda *a, **k: called.append(1),
     )
-    assert rc == 1 and called == []  # rest-tier: точки нет — предложения нет
+    assert rc == 1 and called == []  # rest-tier: no point — no offer
 
 
 # --- wire-agent-apply-loop: repair ladder (H5) ---
 
 def _repair_agent(monkeypatch, tmp_path):
-    """Endpoint + скриптованный клиент + правила: _maybe_agent даёт proposal."""
+    """Endpoint + scripted client + rules: _maybe_agent yields a proposal."""
     (tmp_path / "aimerge.json").write_text(
         '{"endpoint": "http://127.0.0.1:9/v1", "model": "m"}')
     rules = tmp_path / "rules"
@@ -1209,16 +1213,16 @@ def test_repair_matrix_responsibility_applies_retry(repair_stub, ok_compat, monk
         plan_fn=lambda a, s: Plan(entries=[PlanEntry("app-misc/foo-1.0", 5, "hint")]),
     )
     out, err = capsys.readouterr()
-    assert rc == 0  # retry починил: прогон завершён успехом
+    assert rc == 0  # the retry fixed it: the run finished successfully
     assert "applied repair variant [retry]" in err and "autonomy matrix:" in err
     assert _run_states(tmp_path)[0]["repair"] == [
         {"attempt": 1, "variant": "retry", "retry_rc": 0}]
-    assert len(calls()) == 3  # pretend + неудачный merge + повтор
+    assert len(calls()) == 3  # pretend + failed merge + retry
 
 
 def test_repair_noninteractive_rest_tier_auto_applies(repair_stub, ok_compat, monkeypatch,
                                                       tmp_path, capsys):
-    """Сценарий спеки: --noninteractive + rest-tier -> применение без вопроса."""
+    """Spec scenario: --noninteractive + rest-tier -> applied without a question."""
     binary, calls = repair_stub
     _repair_agent(monkeypatch, tmp_path)
     monkeypatch.setenv("EMERGE_STUB_ERR", "io-error while merging app-misc/foo-1.0")
@@ -1230,25 +1234,25 @@ def test_repair_noninteractive_rest_tier_auto_applies(repair_stub, ok_compat, mo
     )
     out, err = capsys.readouterr()
     assert rc == 0
-    assert "applied repair variant [retry]" in err  # обоснование матрицы печатается всегда
-    assert "auto-repair at `rest` allowed" in err  # уровень назван именем (name-risk-tiers)
+    assert "applied repair variant [retry]" in err  # the matrix rationale always prints
+    assert "auto-repair at `rest` allowed" in err  # the tier is named by name (name-risk-tiers)
     assert len(calls()) == 3
 
 
 def test_repair_matrix_no_consent_stays_advisory(emerge_stub, ok_compat, monkeypatch,
                                                  tmp_path, capsys):
-    """Матрица не даёт AUTO без флага (plan-failed -> tier 1): отказ, код сбоя."""
+    """The matrix gives no AUTO without the flag (plan-failed -> tier 1): refusal, failure rc."""
     binary, calls = emerge_stub
     _repair_agent(monkeypatch, tmp_path)
     monkeypatch.setenv("EMERGE_STUB_PRETEND_RC", "1")
     monkeypatch.setenv("EMERGE_STUB_ERR", "!!! Unable to resolve --or slot conflict")
     rc = cli.main(["sys-apps/thing"], emerge_binary=binary, runs_dir=str(tmp_path))
     out, err = capsys.readouterr()
-    assert rc == 1  # отказ = прежнее консультационное поведение
+    assert rc == 1  # refusal = the old advisory behaviour
     assert "auto-repair refused" in err
-    assert "PROPOSAL" in err  # предложение осталось в выводе
+    assert "PROPOSAL" in err  # the proposal is still in the output
     assert _run_states(tmp_path)[0]["repair"] == []
-    assert len(calls()) == 1  # система не тронута: один resolve
+    assert len(calls()) == 1  # system untouched: a single resolve
 
 
 def test_repair_audit_unwritable_fail_closed(repair_stub, ok_compat, monkeypatch,
@@ -1266,7 +1270,7 @@ def test_repair_audit_unwritable_fail_closed(repair_stub, ok_compat, monkeypatch
     assert rc == 1
     assert "decision audit unwritable — fail-closed" in err
     assert _run_states(tmp_path)[0]["repair"] == []
-    assert len(calls()) == 2  # без аудита нет ни применения, ни повтора
+    assert len(calls()) == 2  # without the audit: neither an apply nor a retry
 
 
 def test_repair_interactive_gate_applies_choice(repair_stub, ok_compat, monkeypatch,
@@ -1302,7 +1306,7 @@ def test_repair_interactive_refusal_keeps_exit_code(repair_stub, ok_compat, monk
         input_fn=lambda prompt="": next(answers), confirm_fn=lambda prompt="": pytest.fail("no ask"),
     )
     out, err = capsys.readouterr()
-    assert rc == 1  # код последнего сбоя emerge
+    assert rc == 1  # emerge's last failure exit code
     assert "consent gate: quit — system untouched" in err
     assert _run_states(tmp_path)[0]["repair"] == []
     assert len(calls()) == 2
@@ -1325,12 +1329,12 @@ def test_repair_limit_two_cycles_then_report(emerge_stub, ok_compat, monkeypatch
     repair = _run_states(tmp_path)[0]["repair"]
     assert [r["variant"] for r in repair] == ["retry", "retry"]
     assert all(r["retry_rc"] == 1 for r in repair)
-    assert len(calls()) == 4  # pretend + merge + 2 повтора, третий цикл не начат
+    assert len(calls()) == 4  # pretend + merge + 2 retries, the third cycle not started
 
 
 def test_repair_without_agent_no_gate_offer(emerge_stub, ok_compat, monkeypatch,
                                             tmp_path, capsys):
-    """Нет endpoint'а — циклы починки не включаются вовсе (advisory floor)."""
+    """No endpoint — repair cycles never engage at all (advisory floor)."""
     binary, calls = emerge_stub
     _failing_stub_env(monkeypatch)
     monkeypatch.setenv("EMERGE_STUB_ERR", "io-error while merging")
@@ -1357,7 +1361,7 @@ def test_repair_env_retry_variant_passes_environment(repair_stub, ok_compat, mon
     assert rc == 0
     assert "applied repair variant [env-accept-keywords]" in err  # most specific AUTO
     log_lines = [l for l in (c[-1] for c in calls()) if l.startswith("|ACCEPT_KEYWORDS=")]
-    # pretend, merge (без env), merge с env — только повтор несёт ACCEPT_KEYWORDS
+    # pretend, merge (no env), merge with env — only the retry carries ACCEPT_KEYWORDS
     assert log_lines == ["|ACCEPT_KEYWORDS=", "|ACCEPT_KEYWORDS=", "|ACCEPT_KEYWORDS=~amd64"]
 
 

@@ -150,7 +150,7 @@ def test_agent_propose_renders_rounds_to_stream(jail):
     silent = ScriptedClient(list(steps))
     buf2 = io.StringIO()
     agent2 = IncidentAgent(silent, sb, rules="R", max_rounds=6)
-    res = agent2.propose(incident(log))  # без render_to — ничего не стримится
+    res = agent2.propose(incident(log))  # without render_to, nothing is streamed
     assert buf2.getvalue() == ""
     assert "PROPOSAL" in res.proposal
 
@@ -452,7 +452,7 @@ def test_limit_tokens_interactive_asks_once_and_resumes(jail, tmp_path):
     question, options = ask.calls[0]
     assert "limit" in question.lower()
     assert [o["key"] for o in options] == ["continue", "narrow", "finish"]
-    # «продолжить» resumes from the interruption point, not from scratch (D3):
+    # "continue" resumes from the interruption point, not from scratch (D3):
     # the truncated fragment is handed back to the model marked as unfinished
     resumed = client.messages
     assert any(m["role"] == "assistant" and "missing header" in (m.get("content") or "")
@@ -481,7 +481,8 @@ def test_limit_rounds_interactive_continue_uses_the_raised_budget(jail, tmp_path
 
 
 def test_limit_second_exhaustion_never_asks_again(jail, tmp_path):
-    # spec «Повторное исчерпание»: one question and one continuation per incident
+    # spec: agent-loop-consent "Token limit exhaustion" — one question and one
+    # continuation per incident
     sb, log = jail
     client = ScriptedClient([TRUNCATED, TRUNCATED])
     ask = scripted_channel(CONTINUE_ANSWER)
@@ -550,14 +551,15 @@ def test_limit_narrow_choice_shrinks_tool_results(jail, tmp_path):
     result = agent.propose(incident(log), interactive=True)
     assert agent._narrow is True
     assert result.proposal == "NARROWED PROPOSAL"
-    # «свернуть разбор»: tool results after the choice respect the smaller cap (D3)
+    # "narrow": tool results after the choice respect the smaller cap (D3)
     assert client.seen_tool_results
     for r in client.seen_tool_results:
         assert len(json.loads(r)["content"]) <= MAX_TOOL_RESULT_CHARS // 4
 
 
 def test_limit_noninteractive_audits_and_never_asks(jail, tmp_path, capsys):
-    # spec «Исчерпание лимита в неинтерактиве»: no prompt, audit line, stderr note
+    # spec: agent-loop-consent "Limit exhaustion in noninteractive mode" — no
+    # prompt, audit line, stderr note
     sb, log = jail
     audit_file = tmp_path / "decisions.log"
     client = ScriptedClient([TRUNCATED])
@@ -579,7 +581,8 @@ def test_limit_noninteractive_audits_and_never_asks(jail, tmp_path, capsys):
 
 
 def test_limit_other_errors_keep_the_unfazed_agent_stopped_path(jail, tmp_path):
-    # spec «Сбой эндпоинта — не лимит»: genuine failures keep old semantics
+    # spec: agent-loop-consent "Limit exhaustion in noninteractive mode" — a broken
+    # agent is not a limit: genuine failures keep old semantics
     sb, log = jail
     from aimerge.llm import LLMError
 

@@ -115,9 +115,9 @@ def test_replay_world_blocks_end_to_end(e2e_env, capsys):
 
 def test_repair_ladder_journals_then_finds_precedent(repair_stub, ok_compat, monkeypatch,
                                                      tmp_path, capsys):
-    """Связочный цикл (agent-loop-consent): фикс петли пишется в журнал самим
-    CLI, а повтор того же сбоя доносит прецедент до модели (tmp-путь журнала
-    подставляет autouse-фикстура conftest)."""
+    """The linking loop (agent-loop-consent): the CLI writes the loop fix into
+    the journal itself, and a repeat of the same failure carries the precedent
+    to the model (conftest's autouse fixture supplies the journal's tmp path)."""
     binary, calls = repair_stub
     monkeypatch.setenv("EMERGE_STUB_ERR", "sandbox: Popen is not allowed")
     cfg = tmp_path / "cfg.json"
@@ -132,7 +132,7 @@ def test_repair_ladder_journals_then_finds_precedent(repair_stub, ok_compat, mon
     prompts = []
 
     class SpyClient:
-        """Настоящий strata + запись промптов: прецедент обязан дойти до модели."""
+        """Real strata + recorded prompts: the precedent must reach the model."""
 
         def __init__(self, cfg_, verbose=False):
             from aimerge.llm import LLMClient
@@ -154,13 +154,13 @@ def test_repair_ladder_journals_then_finds_precedent(repair_stub, ok_compat, mon
             plan_fn=lambda a, s: Plan(entries=[PlanEntry("app-misc/foo-1.0", 5, "hint")]),
         )
 
-    assert run_once() == 0  # retry устранил sandbox-сбой
+    assert run_once() == 0  # retry cleared the sandbox failure
     entries = [json.loads(l) for l in (tmp_path / "journal.jsonl").read_text().splitlines()]
     assert len(entries) == 1 and entries[0]["success"] is True
     assert entries[0]["class"] == "sandbox"
     assert "exited rc=0" in entries[0]["verified_by"]
 
-    monkeypatch.setenv("EMERGE_STUB_MARKER", str(tmp_path / "failed-once-2"))  # ещё один сбой
+    monkeypatch.setenv("EMERGE_STUB_MARKER", str(tmp_path / "failed-once-2"))  # one more failure
     prompts.clear()
     run_once()
     users = [m["content"] for msgs in prompts for m in msgs if m.get("role") == "user"]

@@ -56,7 +56,7 @@ def _journal_lines(path):
 
 
 def _repair_main(repair_stub, monkeypatch, tmp_path, err_text="sandbox: Popen is not allowed"):
-    """Один и тот же прогон: merge падает с sandbox-инцидентом, retry чинит."""
+    """The same run: merge fails with a sandbox incident, retry fixes it."""
     binary, calls = repair_stub
     _repair_agent(monkeypatch, tmp_path)
     monkeypatch.setattr(cli.portage_compat, "portage_version", lambda: "3.0.82.2")
@@ -70,7 +70,7 @@ def _repair_main(repair_stub, monkeypatch, tmp_path, err_text="sandbox: Popen is
 
 
 def test_repaired_run_writes_exactly_one_entry(repair_stub, monkeypatch, tmp_path, capsys):
-    """сбой -> применение -> повтор rc=0: ровно одна запись со всеми полями."""
+    """failure -> apply -> retry rc=0: exactly one record with all fields."""
     rc, calls = _repair_main(repair_stub, monkeypatch, tmp_path)
     out, err = capsys.readouterr()
     assert rc == 0 and "applied repair variant [retry]" in err
@@ -89,8 +89,8 @@ def test_repaired_run_writes_exactly_one_entry(repair_stub, monkeypatch, tmp_pat
 
 
 def test_unverified_fix_writes_nothing(repair_stub, monkeypatch, tmp_path, capsys):
-    """повтор тоже упал (лимит циклов) — верификации нет, журнал пуст."""
-    monkeypatch.delenv("EMERGE_STUB_MARKER")  # merge теперь проваливается всегда
+    """the retry failed too (loop limit) — no verification, the journal is empty."""
+    monkeypatch.delenv("EMERGE_STUB_MARKER")  # merge now fails every time
     rc, calls = _repair_main(repair_stub, monkeypatch, tmp_path)
     out, err = capsys.readouterr()
     assert rc == 1 and "repair limit" in err
@@ -98,7 +98,7 @@ def test_unverified_fix_writes_nothing(repair_stub, monkeypatch, tmp_path, capsy
 
 
 def test_unwritable_journal_keeps_exit_code(repair_stub, monkeypatch, tmp_path, capsys):
-    """незаписываемый журнал — предупреждение в stderr, код выхода не меняется."""
+    """an unwritable journal — a warning on stderr, the exit code is unchanged."""
     blocked = tmp_path / "blocked"
     blocked.write_text("not a directory")
     monkeypatch.setattr(cli.journal, "JOURNAL_PATH", str(blocked / "journal.jsonl"))
@@ -108,7 +108,7 @@ def test_unwritable_journal_keeps_exit_code(repair_stub, monkeypatch, tmp_path, 
 
 
 def test_missing_or_corrupt_journal_no_precedent(tmp_path):
-    """отсутствующий и битый журнал: find не падает, прецедентов нет."""
+    """a missing and a corrupt journal: find does not fail, no precedents."""
     gone = tmp_path / "missing.jsonl"
     assert find(path=gone) == []
     corrupt = tmp_path / "corrupt.jsonl"

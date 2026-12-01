@@ -121,8 +121,8 @@ sys.exit(1)
 
 @pytest.fixture
 def repair_stub(tmp_path, monkeypatch):
-    """pretend всегда успешен; merge падает один раз (первый повтор проходит),
-    и пишет ACCEPT_KEYWORDS из окружения в лог вызовов."""
+    """pretend always succeeds; merge fails once (the first retry passes) and
+    writes ACCEPT_KEYWORDS from the environment into the call log."""
     path = tmp_path / "emerge"
     path.write_text(REPAIR_STUB)
     path.chmod(path.stat().st_mode | 0o111)

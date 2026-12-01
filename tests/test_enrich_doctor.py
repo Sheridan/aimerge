@@ -64,7 +64,7 @@ def test_doctor_warns_on_critical_and_silent_on_rest_only():
 def test_doctor_counts_the_packages_nothing_researched():
     """A conservative level is not a finding about a package: on a plan the ceiling
     left unresearched the report says how many there are instead of naming hundreds
-    (spec: progress-logging, «Неразобранные видны в итоге»)."""
+    (spec: progress-logging "Estimate distinguishes analysis methods")."""
     plan = Plan(entries=[PlanEntry("sys-apps/portage-3.0.82", 1, "llm")]
                 + [PlanEntry(f"app-misc/p{i}-1.0", 1, "fallback") for i in range(120)])
     report = doctor_report(plan, estimate=lambda cpv: 60, stream=io.StringIO())
@@ -79,7 +79,7 @@ def test_doctor_counts_the_packages_nothing_researched():
 
 def test_doctor_is_not_silent_when_the_plan_was_never_researched():
     """Silence means a safe plan; a plan nobody researched is not that (spec:
-    «Предупреждение не пропадает молча»)."""
+    run-reporting "Unanalyzed packages do not become doctor warnings")."""
     plan = Plan(entries=[PlanEntry(f"app-misc/p{i}-1.0", 1, "fallback")
                          for i in range(3)])
     report = doctor_report(plan, estimate=lambda cpv: 1, stream=io.StringIO())
