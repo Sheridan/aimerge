@@ -99,8 +99,9 @@ argv (emerge, emaint, btrfs), calling the LLM (model, number of messages, presen
 tools), the agent's tool-call with its arguments (cut to 200 characters, 160 in the
 consent channel), a web
 request with its URL, an edit to `package.*` or a patch. Activity lines go to stderr, and
-stdout stays emerge's own output — with one exception: in a `-p` or `-a` run the plan-phase
-block is mirrored to stdout as well (see "Output streams"). Exit codes do not change;
+stdout stays emerge's own output in **every** mode, `-p` and `-a` included: the plan-phase
+block is aimerge's own text and goes to stderr (see "Output streams"). Exit codes do not
+change;
 trivial read-only probes (`findmnt`, `/proc`) produce no lines.
 
 `-v`/`--verbose` (an emerge flag, passed to it unchanged) additionally prints the
@@ -146,8 +147,10 @@ ignored with a warning.
   (exit code `0`, no merge started). The merge after confirmation is started without
   `-a`/`-p`. In the combination `-a -p` (any order, including the cluster `-ap`)
   `--pretend` dominates: only the plan is shown, no question is asked, a merge is
-  never started. Without a TTY on stdin (pipe/script) the dialog degenerates into the
-  old short `Proceed? [y/N]`.
+  never started. Without a TTY on stdin (pipe, cron, CI) there is no dialogue: nothing is
+  read from stdin, the merge is declined with exit code `0` — the answer the old
+  `Proceed? [y/N]` gave on a closed stdin — and stderr names the scripted path:
+  `--noninteractive` with the responsibility flag.
 - `--noninteractive -a`: there is no question; before the merge the autonomy gate
   applies (see "The autonomy gate"), the decision is logged to the gate's audit log.
 
@@ -155,7 +158,8 @@ ignored with a warning.
 
 An interactive mutating run (the normal one and `-a`) asks **one** consent question
 before any mutation — it replaced both the silent creation of a restore point in a
-normal run (BREAKING) and the binary `Proceed?` of `-a`:
+normal run (BREAKING) and the binary `Proceed?` of `-a`. Without a terminal on stdin the
+dialogue does not run and is not simulated by a question: see the bullet on declining:
 
 - nothing exists before the answer: first the restore-point contract is printed (the
   kind, the path, the exclusions `/home/` and the like, the honest rollback text for a
@@ -173,6 +177,11 @@ normal run (BREAKING) and the binary `Proceed?` of `-a`:
 - a number selects a scenario (the autonomy matrix + audit, as in the gate), `y` —
   the merge, `q`/`n`/empty/EOF/ctrl-c — abort without a single change (normal run:
   code `130` and a `--resume` hint; `-a`: the old `0`);
+- no terminal (a pipe, cron, CI) — the same decline, without reading stdin: an answer
+  piped into a run is not consent. Exit code `0`, no restore point, no merge, even under
+  the responsibility flag, which the legacy `Proceed?` blocked all the same; the scripted
+  path is `--noninteractive` with the responsibility flag, where the autonomy gate decides
+  and every decision is audited (see "The autonomy gate");
 - free text goes to the model to be parsed for consequences (an `endpoint` is
   required; without it — the note "LLM analysis unavailable" and the menu again),
   after an applied repair the plan is re-read and the menu rebuilt; rounds are
@@ -363,8 +372,9 @@ When emerge fails (a plan-phase resolve or a merge, in any mode) the agent's pro
 is printed, and the loop "apply → retry" starts: through the consent gate executable
 options are offered — a strict whitelist that aimerge builds deterministically from the
 incident class (retry unchanged; retry with an environment, e.g. `ACCEPT_KEYWORDS`;
-appending lines to `package.unmask`/`package.accept_keywords`; copying a package into
-your own overlay; commands from a closed registry — see "Whitelisted commands"). The
+appending lines to `package.unmask`/`package.accept_keywords`; applying a patch the tree
+already carries (`/etc/portage/patches`); copying a package into your own overlay;
+commands from a closed registry — see "Whitelisted commands"). The
 model's text is advice to the operator only: a command from LLM output is never
 executed.
 
@@ -392,9 +402,22 @@ executed.
 
 ## Whitelisted commands
 
-A third kind of executable action (alongside `package.*` edits and overlay copies) is
-the closed command registry with fixed argv templates (`whitelist.py`); the model and
-the findings may only fill validated slots, a free-form command/argv is never executed.
+A third kind of executable action (alongside `package.*` edits, user patches and overlay
+copies) is the closed command registry with fixed argv templates (`whitelist.py`); the
+model and the findings may only fill validated slots, a free-form command/argv is never
+executed.
+
+The second level of the intervention ladder sits between those two kinds: a **user
+patch** applies a patch upstream already ships instead of editing a local copy of the
+ebuild. The candidate appears for a `compile`/`sandbox` incident only when the package's
+own `files/` directory in the portage tree carries a `*.patch`/`*.diff`
+(`ladder.user_patch_feasible`); the model only names it, and the interpreter re-checks
+the path with realpath against `PORTDIR/<cat>/<pn>/files/` — a symlink out of the tree or
+any other path is refused with one stderr line and no write — before handing the bytes to
+the audited patch channel at `/etc/portage/patches/<cat>/<pn>/20-aimerge-<run-id>.diff`.
+Model-authored patch content is never applied. When the patch level is feasible, the
+overlay level is not offered (see the ladder in `overlay-patching`); the undo removes
+only the patches whose audit header names the run, exactly as `package.*` lines do.
 The emitted actions run real binaries through subprocess — aimerge does not reinvent
 anything:
 
@@ -452,12 +475,18 @@ The undo for `package.*` edits: the added lines carry the audit marker
 `# aimerge: <date> <run-id> <reason>`, the function `remove_by_run` removes a run's
 lines idempotently, walking `package.*` recursively — including the files inside
 directories — and never removes the files themselves; the line overview
-(`get_package_edit_lines`) sees the same files. The undo text from the table is printed
-in the consent wording of every option and names the actual edited file
+(`get_package_edit_lines`) sees the same files. The user-patch level has the file-level
+mirror of the same rule, `remove_patches_by_run`: it deletes only the patch files whose
+audit header names the run and leaves what a human put there. Both are library channels of
+the undo machinery — this build has no CLI undo command, and `--rollback` restores the
+recovery point rather than replaying individual edits. The undo text from the table is
+printed in the consent wording of every option and names the actual edited file
 (`package.accept_keywords/dev-libs` on a directory layout) — the same path as in the
 activity announcement on write. The finding `needs updating` from the plan phase is an
 executable per-file etc-update option by operator consent, independently of
-`etc_update_after_build` (the flag still governs only the post-build channel).
+`etc_update_after_build` (the flag still governs only the post-build channel). In
+`--noninteractive` that option asks nothing: the autonomy gate applies the LLM's decision
+under the responsibility flag and keeps the current file otherwise.
 
 ## News digest (GLSA/news)
 
@@ -502,11 +531,14 @@ after consent.
 Question-less runs keep the historical order — the point first, then the autonomy gate
 before the merge. `emerge` never asks for the merge itself: `-a` is stripped before the
 merge command, so the only question is aimerge's consent dialogue.
-Output streams. The plan-phase service lines (the estimate and the progress of
-risk-tiering, the plan digest, the news digest, the triage report) follow the stream the
-plan's own output goes to: stdout in a `-p` or `-a` run, stderr in a run without either
-flag. The doctor report always goes to stderr, and so does every announcement of an
-external command. The consent dialogue echoes the operator's reply to the same stream. Classifying packages the cache does not know
+Output streams. Where emerge's bytes go depends on the mode: stdout in a `-p` or `-a`
+run (there the plan is what the operator asked for), stderr in a mutating run, whose
+stdout stays a byte-for-byte merge passthrough. What aimerge writes itself never follows
+that choice — the estimate and the progress of risk-tiering, the plan digest, the news
+digest, the triage report, the doctor report, every announcement of an external command
+and the consent dialogue, including the echo of the operator's reply, all go to stderr in
+every mode. Redirecting stdout of a `-p` run therefore yields emerge's stdout and nothing
+else, and coloring is decided by the stream a line is written to. Classifying packages the cache does not know
 means calls to the model, and earlier they went silently. Now, before the first
 request, an estimate
 appears (`plan has 686 package(s), 673 without a cached risk tier (~2h 9min of model
@@ -744,10 +776,10 @@ Recognized at any position, matched exactly, take no value, idempotent when repe
 
 | Flag | Effect |
 | --- | --- |
-| `--noninteractive` | No consent dialogue and no repair menu: stdin is not read for those, not even on a TTY. Mutations are decided by the autonomy matrix, and in this mode an unwritable decision log blocks them. Known exception: with `-a` and a config-file incident after a failed merge the etc-config confirmation still reads stdin (see "Known deviations"). No recovery point means the run aborts instead of asking; a failed merge only prints a hint about `aimerge --rollback`. |
+| `--noninteractive` | No consent dialogue and no repair menu: stdin is never read, not even on a TTY — the config-file confirmation after a failed merge goes through the autonomy gate here too, applying the LLM's decision only under the responsibility flag and otherwise keeping the current file. Mutations are decided by the autonomy matrix, and in this mode an unwritable decision log blocks them. No recovery point means the run aborts instead of asking; a failed merge only prints a hint about `aimerge --rollback`. |
 | `--i-understand-what-i-am-doing-and-take-full-responsibility-for-consequences` | Full autonomy at every risk tier, including executing a rollback: a failed merge is restored automatically, and a noninteractive `--rollback` is allowed. Verification of the recovery point is still required. |
 | `--i-understand-the-risks` | Short alias of the flag above — the same mode, the same effect; using both is fine. |
-| `--changelog` | Print the changelog digest (Gentoo news, GLSA, configured GitHub and git feeds) instead of emerging anything. Works without an LLM endpoint (then it is a raw list, no summary) and bypasses both the portage version check and the systemd check. Exits 0; with a configured but unreachable endpoint it stops with `aimerge: LLM request failed: …` and a non-zero code. |
+| `--changelog` | Print the changelog digest (Gentoo news, GLSA, configured GitHub and git feeds) instead of emerging anything. Works without an LLM endpoint (then it is a raw list, no summary) and bypasses both the portage version check and the systemd check. Exits 0; a digest that cannot be built — an unreachable endpoint, an unreadable feed — is one `aimerge: changelog failed: …` line on stderr and exit code `1`, never a traceback. |
 | `--rollback` | Recovery mode: list the recorded recovery points, ask which one to restore (`[N]` is the newest), confirm, restore. `emerge` is never started. The version and init checks still apply, so this mode can also return 3, 4 or 6. `--noninteractive` without the responsibility flag is refused with exit 5, as is the case with no usable point. |
 
 ### Meta flags
@@ -766,7 +798,7 @@ Both work even when the portage version check would otherwise stop the run.
 
 | Flag | What happens to it |
 | --- | --- |
-| `-a`, `--ask` | Detected, then **removed** from every `emerge` invocation, so portage never prompts. In an interactive run it is replaced by the consent dialogue; without a TTY it falls back to the one-shot `Proceed? (queue …) [y/N]` on stdin. |
+| `-a`, `--ask` | Detected, then **removed** from every `emerge` invocation, so portage never prompts. In an interactive run it is replaced by the consent dialogue; without a TTY nothing is read from stdin and the merge is declined with exit code `0`, stderr naming `--noninteractive` and the responsibility flag as the scripted path. |
 | `-p`, `--pretend` | Passed through to the plan phase, which is where the plan is built; the run then stops with exit 0 and asks nothing. `--pretend` dominates `--ask`: with both, the message `--pretend takes precedence over --ask` is printed and no merge starts. |
 | `-v`, `--verbose` | Read by aimerge and passed through unchanged. It switches on the request dumps, the streamed reasoning and the detailed progress lines (see "Run progress and `-v`"). |
 | `--resume` | Consumed by aimerge when an incomplete run of aimerge exists — the newest one is taken whatever its argv was, and the plan is rebuilt from the **current** arguments; only the recovery point of that run is reused, with the note `reusing recovery point from earlier attempt`. Otherwise a notice is printed and `--resume` is handed to `emerge` unchanged. The interrupt hint prints the exact command to continue: `aimerge --resume <run-id>`. |
@@ -806,16 +838,16 @@ a run mirrors emerge's output to. Each launch is announced on stderr as `running
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Success, or the `emerge` return code passed through after a merge; also `--help`, `--version`, a finished `--pretend` run, a declined consent dialogue in a run that had `-a`, a declined legacy `Proceed?`, `--changelog` when the feeds answer, and a `--rollback` that completed, was refused at its own confirmation or was answered with manual instructions. |
+| 0 | Success, or the `emerge` return code passed through after a merge; also `--help`, `--version`, a finished `--pretend` run, a declined consent dialogue in a run that had `-a` — including a declined one because stdin is not a terminal —, `--changelog` when the feeds answer, and a `--rollback` that completed, was refused at its own confirmation or was answered with manual instructions. |
 | emerge's code | Passed through when the plan phase or the merge fails and no repair (or no further repair) applies. |
+| 1 | `--changelog` could not build its digest (an endpoint that does not answer, an unreadable feed): one error line on stderr. |
 | 3 | The Portage Python API is not importable. |
 | 4 | Version incompatibility: aimerge's `major.minor` differs from portage's. |
 | 5 | Recovery-point trouble: the snapshot failed and the run aborted; or `--rollback` found no usable point, or ran `--noninteractive` without the responsibility flag. |
 | 6 | The init system is not systemd and the run would mutate (`--pretend` only warns). |
 | 7 | The autonomy gate refused the merge; the unused recovery point is cleaned up first. |
-A `--changelog` whose configured endpoint does not answer is the one path that exits with a
-traceback (code 1); every other mode turns its own failures into a message plus one of
-the codes above.
+Every mode turns its own failures into a message plus one of the codes above: there is no
+path left that exits with a traceback.
 
 | 130 | The consent dialogue was aborted or declined in a run **without** `-a`; the run stays resumable with `--resume`. A `Ctrl+C` during the merge is re-raised, so the interpreter's conventional 130 applies as well. |
 
@@ -828,6 +860,7 @@ the codes above.
 | `AIMERGE_TIERS_CACHE` | Risk-tier cache file instead of `/var/lib/aimerge/tiers.json`. |
 | `AIMERGE_TIERS_DIR` | Directory of operator-declared tiers; wins over the `tiers_dir` config key. |
 | `AIMERGE_PROMPTS_DIR` | The only prompt-rules directory to use — no fallbacks, so a wrong value fails loudly with the checked path. |
+| `AIMERGE_GENERATED_PROMPTS_DIR` | Where to save the prompt a run sent, instead of `/var/lib/aimerge/prompts`. The counterpart of `AIMERGE_PROMPTS_DIR`, which relocates the rules that are read. |
 | `NO_COLOR` | Any non-empty value: no ANSI in aimerge's output and no `--color=y` injected into emerge. |
 | `TERM` | `dumb` suppresses color the same way. |
 | `LC_ALL`, `LC_MESSAGES`, `LANG` | Consulted in this order only when `language` is `auto`; the first non-empty value decides the language of LLM output, unknown means English. |
@@ -918,12 +951,12 @@ it, and what happens to it over time.
 | `/.snapshots/aimerge/manifest.json` | — | aimerge | registry of recovery points (run id, kind, path, packages with tiers, notes); best-effort, never fatal |
 | `/var/lib/aimerge/archives/<run_id>/files.tar` + `manifest.json` | — | aimerge | fallback content archive when btrfs is unavailable or the snapshot failed: system files and configs only, `/home`, `/root`, `/var/cache`, `/var/tmp`, `/tmp` excluded |
 | `/var/lib/aimerge/overlay/…` | — | aimerge | the local overlay written by the repair ladder: `<cat>/<pn>/<pn>-<pv>.ebuild`, `<cat>/files/<pv>/`, a `Manifest` whose digests aimerge computes itself, plus `registry.json` with the reason and journal reference for every copied package |
-| `/etc/portage/repos.conf/aimerge.conf` | — | nobody in this build (see "Known deviations") | where the overlay would be registered with portage (`location=/var/lib/aimerge/overlay`, `priority=99`, `auto-sync=false`); the writer exists and is tested, but neither the repair path nor the ebuild calls it, so the operator registers the overlay by hand |
-| `/var/lib/aimerge/prompts/system.json` | — | nobody in this build (see "Known deviations") | the reserved location for system-dependent prompts, next to the read-only rules; nothing writes it yet |
+| `/etc/portage/repos.conf/aimerge.conf` | — | aimerge, on the first overlay copy | registers the overlay with portage (`location=/var/lib/aimerge/overlay`, `priority=99`, `auto-sync=false`), written together with `profiles/repo_name` and `metadata/layout.conf` before the package is copied; an existing operator file is left alone, an unwritable one is one warning plus `"registered": false` in the registry entry — the copy survives and portage does not see it until the operator registers it |
+| `/var/lib/aimerge/prompts/system.json` | `AIMERGE_GENERATED_PROMPTS_DIR` | aimerge, once per process that consulted the model | the system prompt that run actually sent — the rules, the machine context and the incident-dialogue directive as assembled; one file replaced by the next run rather than one file per request, and an unwritable directory is a warning, never a failed run |
 | `/usr/share/aimerge/prompts/rules/*.md` | `AIMERGE_PROMPTS_DIR` | the ebuild | the prompt rules; in a checkout `./prompts` relative to the working directory is preferred |
 | `/usr/share/aimerge/aimerge.json.default` | — | the ebuild | the config template copied on first install |
 | `/etc/portage/package.use`, `package.accept_keywords`, `package.mask`, `package.unmask`, `package.env`, `package.license` (or `package.<kind>/<category>` when the channel is a directory) | — | portage; aimerge appends | one line per applied action plus the audit comment `# aimerge: <date> <run-id> <reason>`; the undo of a run removes exactly those marked lines and leaves the file itself |
-| `/etc/portage/patches/<cat>/<pn>/10-aimerge-fix.diff` | — | nobody in this build (see "Known deviations") | the user-patch level of the repair ladder, with the same audit header; the writer exists and is tested, but no repair route produces a patch yet |
+| `/etc/portage/patches/<cat>/<pn>/20-aimerge-<run-id>.diff` | — | aimerge, when the patch level of the ladder is applied | the user-patch level of the repair ladder: a patch taken from the package's own `files/` directory in the tree, with the standard audit header `# aimerge: <date> <run-id> <reason>`; the undo removes exactly the files that carry this run's header and nothing a human put there |
 | `/etc/portage/…/<file>` + `<file>.pre-aimerge` | — | aimerge when applying a config-file decision | the merged config file written atomically, with the previous content kept as `<file>.pre-aimerge`; the handled `._cfgNNNNN_…` file is unlinked |
 | `/var/lib/portage/world` | — | portage | read repeatedly (validation, effect checks); never written directly |
 | `/var/lib/portage/world.aimerge.<run-id>.bak` | — | aimerge before `emaint --fix world` | the copy the world-file repair can be undone from |
@@ -946,36 +979,10 @@ Retention and ownership:
 - **Operator-owned, read-only for aimerge**: `/etc/portage/aimerge/tiers`, the news
   directory, the GLSA index cache and the installed prompt rules. aimerge writes nothing
   there and complains out loud when it cannot read them.
-- **Written only through the consent and audit path**: the `package.*` channels, the
-  overlay, protected config files and the world-file repair. Every one of them is
-  announced before execution and recorded in the decision log.
-- **Configured but never written by this build**: `/etc/portage/patches`,
-  `/etc/portage/repos.conf/aimerge.conf` and `/var/lib/aimerge/prompts/system.json`.
-
-## Known deviations
-
-The audit that accompanied the English transition of this README (change
-`english-docs-and-complete-readme`) found behaviour where the implementation lags behind the
-specifications. The README documents what the build **does**; these are the gaps to close in
-code, listed so that neither side pretends otherwise:
-
-- **A question in a question-free mode.** `agent-loop-consent` and `consent-dialogue` promise
-  no questions under `--noninteractive`, yet with `-a` and a `config-protect` incident after a
-  failed merge the etc-config confirmation reads stdin (`cli._etc_flow`).
-- **The overlay is never registered.** `overlay-patching` requires `/etc/portage/repos.conf`
-  registration and `overlay.ensure_layout` writes it, but no runtime path or ebuild step calls
-  it, so a package copied into `/var/lib/aimerge/overlay` sits in an unregistered repository.
-- **The user-patch ladder level is unwired.** `/etc/portage/patches/<cat>/<pn>` is the second
-  level of `overlay-patching` and `config_edit.apply_user_patch` is tested, but no interpreter
-  of model actions produces a patch, so the model's second level is unreachable.
-- **Generated prompts have no writer.** `config-prompts` places system-dependent prompts in
-  `/var/lib/aimerge/prompts`, and `prompts.write_generated` exists, but no runtime path calls
-  it; only the read-only rules are used.
-- **The stdout contract bends in `-p`/`-a`.** `console-output` says aimerge stdout holds only
-  emerge stdout, while the plan-phase block is mirrored to stdout in those two modes (described
-  above under "Output streams").
-- **`--changelog` is not failure-proof.** the automatic digest swallows every digest error;
-  the manual flag lets an unreachable endpoint escape as `LLMError` with a traceback.
+- **Written only through the consent and audit path**: the `package.*` channels, user
+  patches under `/etc/portage/patches`, the overlay (and its registration in
+  `/etc/portage/repos.conf`), protected config files and the world-file repair. Every one
+  of them is announced before execution and recorded in the decision log.
 
 ## Development and credits
 

@@ -33,13 +33,16 @@ OBSERVED_EMERGE_FLAGS = (
     *triage.UPDATE_FLAGS,
 )
 
-# Exit codes the tool can return: 0 plus the codes cli.py returns itself.
-OWN_EXIT_CODES = (3, 4, 5, 6, 7, 130)
+# Exit codes the tool can return: 0 plus the codes cli.py returns itself. 1 belongs to the
+# one mode that fails soft on its own (`--changelog`, spec: run-reporting "Manual changelog
+# invocation fails soft"); the rest are the interface's structural codes.
+OWN_EXIT_CODES = (1, 3, 4, 5, 6, 7, 130)
 
 # Environment variables the tool reads, whatever the source happens to spell.
 READ_ENV_VARS = (
     "AIMERGE_CONFIG", "AIMERGE_RUNS_DIR", "AIMERGE_TIERS_CACHE", "AIMERGE_TIERS_DIR",
-    "AIMERGE_PROMPTS_DIR", "NO_COLOR", "TERM", "LC_ALL", "LC_MESSAGES", "LANG",
+    "AIMERGE_PROMPTS_DIR", "AIMERGE_GENERATED_PROMPTS_DIR", "NO_COLOR", "TERM",
+    "LC_ALL", "LC_MESSAGES", "LANG",
 )
 
 # Paths with no module constant of their own (suffixes and derived locations).
@@ -169,6 +172,25 @@ def test_edit_channels_are_documented(readme):
 def test_git_digest_cache_is_documented(readme):
     default = inspect.signature(changelog.collect_digest).parameters["git_cache"].default
     assert default in readme, "the changelog git cache location is undocumented"
+
+
+def test_repair_ladder_levels_are_documented(readme):
+    """spec: documentation-completeness "README documents the data directories" — every
+    level of the intervention ladder that a run can write must appear with the place it
+    writes to, taken from the source so a renamed channel cannot stay documented by habit."""
+    patch_dir = inspect.signature(config_edit.apply_user_patch).parameters["patches_dir"].default
+    assert patch_dir in readme, f"the user-patch channel {patch_dir} is undocumented"
+    # the per-run file name the interpreter gives a patch (cli._apply_action)
+    prefix = re.search(r"name=f\"(\d+-aimerge)-\{", _source(cli))
+    assert prefix, "cli no longer names applied patches after the run"
+    assert f"{prefix.group(1)}-<run-id>.diff" in readme, "the patch file name is undocumented"
+    # the level above it: the overlay and its registration with portage
+    for path in (_const(overlay, "OVERLAY_ROOT"), _const(overlay, "REPOS_CONF")):
+        assert path in readme, f"the overlay level is undocumented: {path}"
+    assert "registered" in readme, "the overlay registration outcome is undocumented"
+    # and the generated-prompt writer, relocated by its own variable
+    assert prompts.ENV_GENERATED_DIR in readme
+    assert _const(prompts, "GENERATED_DIR") in readme
 
 
 def test_data_layout_states_retention_and_ownership(readme):

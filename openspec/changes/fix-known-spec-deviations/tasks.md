@@ -94,17 +94,17 @@ soft")
 
 ## 7. Documentation and guards (design D7)
 
-- [ ] 7.1 README: delete the closed bullets from "Known deviations" (the section itself once the
+- [x] 7.1 README: delete the closed bullets from "Known deviations" (the section itself once the
       last one closes), fix "Output streams" for `-p`/`-a`, document the repos-conf registration,
       the patch channel and the generated-prompt writer in "Data layout", add
       `AIMERGE_GENERATED_PROMPTS_DIR`, correct the `--changelog` exit-code row, and rewrite the
       consent sections for D1b: no `Proceed?` on a pipe, the scripted path is `--noninteractive`
       with the responsibility flag, exit-code table wording for a declined merge
-- [ ] 7.2 `DECISIONS.md`: one entry per closed deviation with the decision taken (gate-not-question,
+- [x] 7.2 `DECISIONS.md`: one entry per closed deviation with the decision taken (gate-not-question,
       register-on-write, tree-only patches, best-effort prompt write, stderr-only analysis,
       soft-failing `--changelog`)
-- [ ] 7.3 Extend `tests/test_docs_coverage.py` with the new channels and env var; keep
+- [x] 7.3 Extend `tests/test_docs_coverage.py` with the new channels and env var; keep
       `tests/test_docs_language.py` green (anchors added in 3.7 resolve)
-- [ ] 7.4 Full sweep `pytest -q -m "not integration"` against the recorded baseline (907 passed,
+- [x] 7.4 Full sweep `pytest -q -m "not integration"` against the recorded baseline (907 passed,
       the pre-existing live `test_portage_compat` failure excluded); `openspec validate
       fix-known-spec-deviations --strict` before apply and after archive

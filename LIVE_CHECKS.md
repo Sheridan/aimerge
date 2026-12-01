@@ -15,9 +15,9 @@ sudo btrfs subvolume list /.snapshots/aimerge   # should show manual-test
 sudo btrfs subvolume delete /.snapshots/aimerge/manual-test
 
 # 3. end-to-end run (small plan with tier<=4, decline the merge confirmation):
-sudo aimerge -a sys-apps/baselayout
-#   → before the Proceed line: stdout must show the tier-digest;
-#   → after "Proceed? n" — nothing merges, the snapshot remains;
+sudo aimerge -a sys-apps/baselayout      # in a TTY
+#   → before the dialogue: stderr shows the tier-digest (stdout carries only emerge);
+#   → after "q" — nothing merges, the snapshot remains;
 #   → check: sudo btrfs subvolume list /.snapshots/aimerge
 #     and delete the orphaned one: sudo btrfs subvolume delete /.snapshots/aimerge/<run-id>
 ```
@@ -501,8 +501,8 @@ sudo aimerge -p -auDN @world
 sudo aimerge -auDN --ask @world        # in a TTY; q — exit without changes
 #   → verified: "[2] merge the queue as shown (2 package(s), tiers 5;
 #     5 finding(s) stay unresolved)" (before the fix: "0 package(s), tiers unknown");
-#     non-TTY stdin — the regular legacy "Proceed?" without a dialog, EOF →
-#     "interrupted; nothing changed", rc 0, neither a snapshot nor a merge created
+#     non-TTY stdin — no dialog and no question: the run declines without reading stdin
+#     ("no terminal for the consent dialogue"), rc 0, neither a snapshot nor a merge created
 
 ## Advisor in the consent dialog (consent-question-channel, done by the agent 2026-11-27)
 
@@ -1003,3 +1003,62 @@ Degradation: `-p app-editors/vim` with a config without an endpoint (`{"language
 `level justifications` line in the plan digest. On a finished run the file was temporarily
 renamed — `state.load_run` reads (`tier_answers` points nowhere), the digest printed after
 the run names the path, the exit code does not change: a link, not the content.
+
+## The six closed spec deviations (fix-known-spec-deviations, run by the user)
+
+Each was found by the documentation audit and fixed in code; these are the live checks
+the unit tests cannot make.
+
+```bash
+# 1) a question-free mode reads no stdin (agent-loop-consent):
+printf 'y\ny\ny\n' | sudo aimerge --noninteractive -a <atom-that-hits-a-protected-config>
+#   → no answer is consumed: the config decision comes from the autonomy matrix, so the
+#     file is kept without the responsibility flag and the LLM's merge is applied with it;
+#     either way a line lands in /var/log/aimerge/decisions.log;
+#   → with the log redirected somewhere unwritable: the current file is kept (fail-closed),
+#     nothing is written unrecorded
+
+# 2) `-a` on a pipe declines instead of asking (BREAKING):
+echo y | aimerge -a app-misc/small; echo "rc=$?"
+#   → stdin is never read, rc 0, stderr: "no terminal for the consent dialogue ... a
+#     scripted run goes through --noninteractive with --i-understand-the-risks";
+#     same answer with the responsibility flag — no permission widens;
+#     the scripted path: sudo aimerge --noninteractive --i-understand-the-risks app-misc/small
+
+# 3) the first overlay copy registers the repository (overlay-patching):
+sudo aimerge <a compile failure whose plan offers the overlay copy>   # choose the copy
+#   → /etc/portage/repos.conf/aimerge.conf exists with location=/var/lib/aimerge/overlay
+#     and priority=99, next to profiles/repo_name and metadata/layout.conf;
+#     `emerge --info | grep -A3 'aimerge'` lists the overlay;
+#     a repos.conf the operator wrote by hand is untouched, and a read-only directory
+#     costs one warning plus "registered": false in registry.json — the copy is still made
+
+# 4) the user-patch level is offered before the overlay:
+#    a package whose tree files/ carries a *.patch, hit with a compile failure:
+ls /usr/portage/<cat>/<pn>/files/*.patch
+sudo aimerge <atom>       # degraded plan, look at the numbered repair options
+#   → an option "apply the upstream patch <name> ... as a user patch", and no overlay copy;
+#     applying it writes /etc/portage/patches/<cat>/<pn>/20-aimerge-<run-id>.diff with the
+#     "# aimerge: <date> <run-id> ..." header and the tree's bytes below it;
+#   → the patch of another package, or a symlink out of files/, is refused with one
+#     "user-patch refused: ..." line and no write;
+#   → without a patch in the tree the overlay copy is offered again
+
+# 5) the prompt a run sent is saved (config-prompts):
+sudo aimerge -p <atom> -v          # any run that consults the model
+python -c "import json;print(json.load(open('/var/lib/aimerge/prompts/system.json'))
+    ['system_prompt'][:400])"
+#   → the prompt as sent, and after a second run the directory still holds one
+#     system.json (replaced, not accumulated);
+#   → AIMERGE_GENERATED_PROMPTS_DIR=/nonexistent/forbidden-root-dir/run:
+#     one "generated prompt not saved" warning, the run finishes with its usual rc
+
+# 6) --changelog fails soft (run-reporting):
+aimerge --changelog          # config pointing at an endpoint that is down
+#   → one "aimerge: changelog failed: ..." line on stderr, rc 1, no traceback;
+#     with the feeds answering: the digest on stdout, rc 0
+```
+
+Stream contract to check alongside (console-output): `sudo aimerge -p <atom> 1>/tmp/o
+2>/tmp/e` and the same with `-a` in a TTY — `/tmp/o` holds only emerge's own lines in
+both modes, the digest/triage report/news digest/consent dialogue are all in `/tmp/e`.

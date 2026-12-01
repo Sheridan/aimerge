@@ -82,5 +82,61 @@ language they were written in.
   `/etc/portage/repos.conf`, the user-patch level of the ladder unwired, no writer for
   `/var/lib/aimerge/prompts`, the plan-phase block mirrored to stdout in `-p`/`-a` against the
   stdout contract, and `--changelog` escaping an unreachable endpoint as `LLMError`. The README
-  now describes what the build does and lists these under "Known deviations": they are defects
-  to fix in code, each naming the requirement it contradicts, not behaviour to enshrine.
+  described what the build does and listed these under "Known deviations": they were defects to
+  fix in code, each naming the requirement it contradicts, not behaviour to enshrine. The next
+  entry records how each was closed and where the section went.
+
+## 2026-12-01 — the six known deviations closed in code
+
+Change `fix-known-spec-deviations`. Each gap was fixed in the implementation, not written into
+the specifications; the README's "Known deviations" section is gone because nothing is left for
+it to list.
+
+- **A question-free mode asks nothing — the gate answers instead** (`agent-loop-consent`,
+  `consent-dialogue`). The etc-config confirmation after a failed merge now takes the same
+  route as every other mutation under `--noninteractive`: a `gate.Variant(kind="etc-config")`
+  with no tiers, so the autonomy matrix applies the model's decision only under the
+  responsibility flag, keeps the current file otherwise, and writes an audit line either way.
+  An unwritable audit log degrades to keep-current — fail-closed, never an unrecorded write.
+  The rule behind it: a mode that promises no questions must not read stdin even on a TTY,
+  because a piped answer is not consent.
+- **`-a` without a terminal declines instead of asking** (BREAKING, same requirement). The
+  one-shot legacy `Proceed? (queue …) [y/N]` on a pipe is dropped: `aimerge -a` in a script
+  no longer reads stdin at all, it declines with the exit code the closed-stdin answer used to
+  give, explains itself on stderr and names the scripted path. The decline holds under the
+  responsibility flag too — that flag never widened the legacy question's permission, and a
+  scripted run reaches the autonomy gate through `--noninteractive`. Anything automating the
+  old behaviour moves to `--noninteractive` plus the responsibility flag.
+- **The overlay registers itself on first write** (`overlay-patching`). `overlay.add_package`
+  calls `ensure_layout` before copying, so the first copy creates `profiles/repo_name`,
+  `metadata/layout.conf` and `/etc/portage/repos.conf/aimerge.conf`; an existing operator file
+  is never rewritten. Registration failure is one warning plus `"registered": false` in the
+  registry entry — the copy survives, portage simply does not see it until the operator fixes
+  the path. Chosen over registering in `pkg_postinst`: the ebuild then would touch `/etc` on a
+  host that may never use the repair ladder, and a repair that cannot register says so at the
+  moment it matters.
+- **The user-patch level is reachable, and only upstream patches count** (`overlay-patching`).
+  `typed_variants` asks the tree whether `PORTDIR/<cat>/<pn>/files/` carries a `*.patch`/
+  `*.diff` and offers that level when it does, offering the overlay copy only when it does
+  not. The interpreter re-validates the path against the package's own `files/` directory with
+  realpath, so neither a model-authored diff nor a symlink into the rest of the filesystem is
+  applied; the bytes come from the tree. Undo mirrors the `package.*` one:
+  `config_edit.remove_patches_by_run` deletes only patches carrying the run's marker. Both it
+  and `remove_by_run` are library channels — this build has no CLI undo command and neither
+  function has a runtime caller.
+- **The prompt a run sent is saved, best effort** (`config-prompts`). `IncidentAgent` writes
+  the assembled system prompt through `prompts.write_generated` once per process; a tool loop
+  rebuilds the prompt per round and the file answers "what did it follow", not "what was sent
+  twelve times", so a later run replaces it. `OSError` is one warning: the directory belongs to
+  the host, the run to the operator. `AIMERGE_GENERATED_PROMPTS_DIR` relocates it, mirroring
+  `AIMERGE_PROMPTS_DIR` for the rules that are read.
+- **Own analysis text is stderr-only in every mode** (`console-output`). The plan-phase block
+  had honoured the stdout contract on the mutation path and broken it under `-p`/`-a`. Two
+  streams are now explicit: emerge's bytes follow the mode (stdout in `-p`/`-a`), everything
+  aimerge writes goes to stderr always. The new requirement is stated as an addition rather
+  than a modification of the existing stdout contract, which still governs emerge's forwarding.
+- **`--changelog` fails soft** (`run-reporting`). An unreachable endpoint or an unreadable feed
+  is one `aimerge: changelog failed: …` line and exit 1, matching how the rest of the interface
+  reports; the automatic post-run digest keeps swallowing the same failures into warnings,
+  because there the merge's own exit code is the answer that matters. The asymmetry is the
+  requirement, and the README's exit-code table now says so.
