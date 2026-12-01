@@ -394,3 +394,28 @@ def test_license_channel_refuses_a_directory_at_the_category_name(tmp_path):
                                        etc_dir=tmp_path, now=D)
     assert exc.value.path == str(lic / "app-misc")  # the refusal names that file
     assert not (tmp_path / "package.accept_license").exists()
+
+
+def test_remove_patches_by_run_deletes_only_that_run(tmp_path):
+    """spec: overlay-patching "Minimal-intervention ladder" — the patch level has
+    the same run-scoped undo as the package.* lines (design D3)."""
+    written = config_edit.apply_user_patch("app-misc", "foo", "--- a\n+++ b\n",
+                                           reason="r1", journal_id="run77",
+                                           patches_dir=tmp_path / "patches", now=D)
+    assert written.parent.name == "foo" and written.name.endswith(".diff")
+    # a patch a human put there, and a patch of another run, both survive
+    other = tmp_path / "patches" / "app-misc" / "bar"
+    other.mkdir(parents=True)
+    (other / "10-hand.diff").write_text("--- a\n+++ b\n")
+    config_edit.apply_user_patch("app-misc", "baz", "--- a\n+++ b\n", reason="r2",
+                                 journal_id="run99", patches_dir=tmp_path / "patches", now=D)
+
+    removed = config_edit.remove_patches_by_run("run77", patches_dir=tmp_path / "patches")
+    assert [p.name for p in removed] == [written.name]
+    assert not written.exists()
+    assert (other / "10-hand.diff").exists()
+    assert (tmp_path / "patches" / "app-misc" / "baz").exists()
+    # idempotent, and nothing without a run id
+    assert config_edit.remove_patches_by_run("run77", patches_dir=tmp_path / "patches") == []
+    assert config_edit.remove_patches_by_run("", patches_dir=tmp_path / "patches") == []
+    assert config_edit.remove_patches_by_run("run77", patches_dir=tmp_path / "nowhere") == []

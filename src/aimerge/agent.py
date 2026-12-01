@@ -384,7 +384,8 @@ def _finding_variants(findings: list, *, world: list[str] | None = None) -> list
 
 
 def typed_variants(incident: dict, *, arch: str | None = None,
-                   world: list[str] | None = None) -> list[dict]:
+                   world: list[str] | None = None,
+                   portage_tree: str | None = None) -> list[dict]:
     """Executable fix candidates for the consent gate (spec: agent-loop-consent).
     The model's text stays advisory: actions come from this whitelist, built
     deterministically from the incident class and argv/cpv — the model never
@@ -436,15 +437,44 @@ def typed_variants(incident: dict, *, arch: str | None = None,
                 },
             }
         )
-    if klass in ("compile", "sandbox") and cpv and overlay_justified(klass, False):
-        out.append(
-            {
-                "key": "overlay-copy-fix",
-                "title": f"copy the {cpv} ebuild into the aimerge overlay",
-                "rationale": "a local editable copy to patch without touching the tree",
-                "action": {"type": "overlay-copy", "cpv": cpv},
-            }
-        )
+    if klass in ("compile", "sandbox") and cpv:
+        # the ladder offers the least invasive level that can work: a patch the
+        # tree already carries, otherwise a local overlay copy (design D3)
+        from aimerge.ladder import patch_candidates
+        from aimerge.overlay import _split_cpv
+
+        cat, pn, _pv = _split_cpv(cpv)
+        candidates = patch_candidates(portage_tree, cat, pn) if portage_tree else []
+        if candidates:
+            try:
+                newest = max(candidates, key=lambda p: (p.stat().st_mtime, str(p)))
+            except OSError:  # a racing tree update: name order is deterministic too
+                newest = sorted(candidates)[-1]
+            out.append(
+                {
+                    "key": "user-patch-fix",
+                    "title": f"apply the upstream patch {newest.name} to {cat}/{pn} as a user patch",
+                    "rationale": "the tree already ships a patch for this package; portage applies "
+                                 f"/etc/portage/patches/{cat}/{pn} while unpacking"
+                                 + (f" ({len(candidates)} candidates, the newest is offered)"
+                                    if len(candidates) > 1 else ""),
+                    "action": {
+                        "type": "user-patch",
+                        "cpv": cpv,
+                        "patch_path": str(newest),
+                        "reason": f"aimerge repair after '{klass}' incident",
+                    },
+                }
+            )
+        if overlay_justified(klass, bool(candidates)):
+            out.append(
+                {
+                    "key": "overlay-copy-fix",
+                    "title": f"copy the {cpv} ebuild into the aimerge overlay",
+                    "rationale": "a local editable copy to patch without touching the tree",
+                    "action": {"type": "overlay-copy", "cpv": cpv},
+                }
+            )
     return out
 
 

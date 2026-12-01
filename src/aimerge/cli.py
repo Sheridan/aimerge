@@ -354,7 +354,8 @@ def _variant_tiers(spec: dict, plan) -> tuple:
     if action.get("type") == "etc-update":
         return ()  # an arbitrary config file: no plan mapping to score it
     keys = set()
-    if action.get("type") == "overlay-copy":
+    if action.get("type") in ("overlay-copy", "user-patch"):
+        # both name the package they touch, so both are scored through the plan
         keys.add(package_of(action["cpv"]))
     for line in action.get("lines", []):
         keys.add(package_of(line))
@@ -364,6 +365,7 @@ def _variant_tiers(spec: dict, plan) -> tuple:
 
 def _apply_action(action: dict, *, run, etc_dir: str = "/etc/portage", overlay_root=None,
                   overlay_repos_conf: str | None = overlay_mod.REPOS_CONF,
+                  patches_dir: str = "/etc/portage/patches", portage_tree: str | None = None,
                   emerge_binary: str | None = None, world_file: str | None = None,
                   etc_apply=None) -> dict:
     """Whitelist interpreter — the only code mutating the system in the repair
@@ -421,6 +423,35 @@ def _apply_action(action: dict, *, run, etc_dir: str = "/etc/portage", overlay_r
             # heal itself between rounds, so the repair cycle is counted (D5)
             return {"status": "rejected", "reason": reason, "path": path, "retry_cycle": True}
         return {"status": "applied"}
+    if t == "user-patch":
+        # the second level of the ladder (design D3): the patch bytes come from
+        # the tree, never from the model, so the candidate is accepted only when
+        # it lives inside the package's own files/ directory
+        cpv = action["cpv"]
+        cat, pn, _pv = overlay_mod._split_cpv(cpv)
+        # None asks portage; an empty string is the explicit "no tree" of a
+        # sandbox, which must not silently fall back to the host's real tree
+        tree = portage_compat.tree_root() if portage_tree is None else portage_tree
+        if not tree:
+            print(ui.err("user-patch refused: no portage tree to check the patch against"),
+                  file=sys.stderr)
+            return {"status": "rejected", "reason": "no portage tree", "path": "",
+                    "retry_cycle": True}
+        allowed = (Path(tree) / cat / pn / "files").resolve()
+        try:
+            want = Path(action["patch_path"]).resolve(strict=True)
+            if not want.is_relative_to(allowed) or not want.is_file():
+                raise ValueError(f"{action['patch_path']} is not a patch of {cat}/{pn}")
+            text = want.read_text(errors="replace")
+        except (OSError, ValueError) as exc:
+            print(ui.err(f"user-patch refused: {exc}"), file=sys.stderr)
+            return {"status": "rejected", "reason": str(exc),
+                    "path": str(action.get("patch_path", "")), "retry_cycle": True}
+        path = config_edit.apply_user_patch(
+            cat, pn, text, name=f"20-aimerge-{run.run_id}",
+            reason=action.get("reason", "aimerge repair"), journal_id=run.run_id,
+            patches_dir=patches_dir)
+        return {"status": "applied", "path": str(path)}
     if t == "overlay-copy":
         cpv = action["cpv"]
         cat, pn, _pv = overlay_mod._split_cpv(cpv)
@@ -448,6 +479,8 @@ def _incident_flow(
     etc_dir: str = "/etc/portage",
     overlay_root=None,
     overlay_repos_conf: str | None = overlay_mod.REPOS_CONF,
+    patches_dir: str = "/etc/portage/patches",
+    portage_tree: str | None = None,
     gate_fn=None,
     confirm_fn=confirm,
     input_fn=None,
@@ -470,14 +503,20 @@ def _incident_flow(
         return None
     from aimerge.agent import typed_variants
 
-    specs = typed_variants(run.incident or {}, world=world if world is not True else _read_world())
+    specs = typed_variants(
+        run.incident or {}, world=world if world is not True else _read_world(),
+        # the tree decides whether the user-patch level exists at all (design D3);
+        # "" pins "no tree" for tests and prefix installs
+        portage_tree=portage_tree if portage_tree is not None else portage_compat.tree_root(),
+    )
     mode_dict = asdict(mode)
 
     def bound(spec):
         def _go():
             res = _apply_action(spec["action"], run=run, etc_dir=etc_dir,
                                 overlay_root=overlay_root, emerge_binary=emerge_binary,
-                                overlay_repos_conf=overlay_repos_conf)
+                                overlay_repos_conf=overlay_repos_conf,
+                                patches_dir=patches_dir, portage_tree=portage_tree)
             if res.get("status") == "rejected":
                 # TOCTOU (D2): the slot validator refused at apply time — the
                 # warning was printed, nothing mutated, no cycle counted. A

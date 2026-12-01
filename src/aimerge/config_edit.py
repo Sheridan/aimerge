@@ -187,6 +187,32 @@ def remove_by_run(run_id: str, *, etc_dir: str | Path = "/etc/portage") -> list[
     return touched
 
 
+def remove_patches_by_run(run_id: str, *,
+                          patches_dir: str | Path = "/etc/portage/patches") -> list[Path]:
+    """Undo of the user-patch level (design D3), the file-level mirror of
+    `remove_by_run`: a patch written by a run carries the run's audit marker in
+    its header, so undoing removes exactly the files this run wrote and nothing a
+    human put there. Idempotent; directories are left in place — portage reads an
+    empty patch directory as "no patches"."""
+    removed: list[Path] = []
+    if not run_id:
+        return removed
+    root = Path(patches_dir)
+    if not root.is_dir():
+        return removed
+    for target in sorted(p for p in root.rglob("*") if p.is_file()):
+        try:
+            hit = any(_marker_hit(ln, run_id)
+                      for ln in target.read_text(errors="replace").splitlines())
+            if not hit:
+                continue
+            target.unlink()
+        except OSError:
+            continue
+        removed.append(target)
+    return removed
+
+
 def get_package_edit_lines(kind: str, *, etc_dir: str | Path = "/etc/portage") -> list[tuple[str, bool]]:
     """(line, is_aimerge_audit_comment) for review/GC — every file of the
     kind, a package.<kind> directory included."""

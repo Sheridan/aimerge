@@ -4,6 +4,7 @@ overlay GC once the fix lands upstream."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 LEVELS: list[tuple[str, str]] = [
     ("env", "one-off env/flags (ACCEPT_KEYWORDS, USE) via gated pretend/run"),
@@ -52,6 +53,36 @@ def choose_level(incident_class: str, needs_source_change: bool = False) -> str:
 
 def overlay_justified(incident_class: str, user_patch_feasible: bool) -> bool:
     return incident_class in ("compile", "sandbox") and not user_patch_feasible
+
+
+def user_patch_feasible(portage_tree: str | Path | None, cat: str, pn: str) -> bool:
+    """Can this package be fixed at the user-patch level (spec: overlay-patching
+    "Minimal-intervention ladder", design D3)? True when the tree already carries
+    a patch for the package — `<tree>/<cat>/<pn>/files/**` holds a .patch/.diff —
+    because the level applies what upstream shipped rather than inventing a fix:
+    the bytes of a patch are never written by the model. No tree (portage not
+    importable, prefix install) means not feasible, which is the conservative
+    answer: the ladder then offers the level it has always offered."""
+    if not portage_tree or not cat or not pn:
+        return False
+    files = Path(portage_tree) / cat / pn / "files"
+    if not files.is_dir():
+        return False
+    try:
+        return any(f.suffix in (".patch", ".diff") for f in files.rglob("*") if f.is_file())
+    except OSError:
+        return False
+
+
+def patch_candidates(portage_tree: str | Path, cat: str, pn: str) -> list[Path]:
+    """The upstream patches of a package, sorted by path: the interpreter accepts
+    one of these, and only one of these, as the content of a user-patch action
+    (design D3)."""
+    files = Path(portage_tree) / cat / pn / "files"
+    try:
+        return sorted(f for f in files.rglob("*") if f.is_file() and f.suffix in (".patch", ".diff"))
+    except OSError:
+        return []
 
 
 def gc_candidates(registry: dict, tree_fixed) -> list[dict]:

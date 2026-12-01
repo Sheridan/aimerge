@@ -794,3 +794,50 @@ def test_typed_deselect_slot_is_the_world_line_not_the_finding_cpv():
     # the bare line would remove every gcc entry at once — advice, not a command
     assert "deselect-sys-devel/gcc" not in keys
     assert "deselect-sys-devel/gcc:14" in keys
+
+
+def _patch_tree(tmp_path, *names):
+    files = tmp_path / "tree" / "app-misc" / "foo" / "files"
+    files.mkdir(parents=True)
+    for name in names:
+        (files / name).write_text("--- a\n+++ b\n")
+    return tmp_path / "tree"
+
+
+def test_a_tree_patch_is_offered_instead_of_the_overlay(tmp_path):
+    """spec: overlay-patching "Minimal-intervention ladder" — the second level is
+    reachable, and the overlay appears only when no patch can do the job."""
+    tree = _patch_tree(tmp_path, "0001-fix-build.patch")
+    keys = {v["key"]: v for v in typed_variants(
+        {"class": "compile", "cpv": "app-misc/foo-1.0", "argv": ["app-misc/foo"]},
+        portage_tree=str(tree))}
+    action = keys["user-patch-fix"]["action"]
+    assert action["type"] == "user-patch" and action["cpv"] == "app-misc/foo-1.0"
+    assert action["patch_path"] == str(tree / "app-misc" / "foo" / "files" / "0001-fix-build.patch")
+    assert "overlay-copy-fix" not in keys
+
+
+def test_the_newest_patch_wins_when_the_tree_carries_several(tmp_path):
+    tree = _patch_tree(tmp_path, "old.patch", "new.patch")
+    files = tree / "app-misc" / "foo" / "files"
+    import os
+    os.utime(files / "old.patch", (1_000_000, 1_000_000))
+    os.utime(files / "new.patch", (2_000_000, 2_000_000))
+    v = next(v for v in typed_variants({"class": "sandbox", "cpv": "app-misc/foo-1.0"},
+                                       portage_tree=str(tree)) if v["key"] == "user-patch-fix")
+    assert v["action"]["patch_path"].endswith("new.patch")
+    assert "2 candidates" in v["rationale"]
+
+
+def test_without_a_patch_the_overlay_level_is_offered(tmp_path):
+    tree = _patch_tree(tmp_path, "README")
+    keys = {v["key"] for v in typed_variants(
+        {"class": "compile", "cpv": "app-misc/foo-1.0", "argv": ["app-misc/foo"]},
+        portage_tree=str(tree))}
+    assert "user-patch-fix" not in keys and "overlay-copy-fix" in keys
+
+
+def test_no_tree_means_the_patch_level_is_not_offered():
+    keys = {v["key"] for v in typed_variants(
+        {"class": "compile", "cpv": "app-misc/foo-1.0", "argv": ["app-misc/foo"]})}
+    assert "user-patch-fix" not in keys and "overlay-copy-fix" in keys

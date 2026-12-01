@@ -140,6 +140,17 @@ def installed_cpvs(category: str | None = None) -> list[str]:
     return sorted(keys)
 
 
+def tree_root() -> str | None:
+    """PORTDIR — the ebuild tree on disk, or None when portage is not importable
+    here or answers nothing. The repair ladder reads it to decide whether a user
+    patch is feasible (spec: overlay-patching "Minimal-intervention ladder"), and
+    None is the conservative answer: no tree, no patch level."""
+    try:
+        return str(load_portage().settings["PORTDIR"] or "") or None
+    except (Exception, SystemExit):  # a broken profile exits rather than raises
+        return None
+
+
 def env_value(key: str) -> str:
     """portageq-compatible environment lookup (subprocess to the real portageq)."""
     proc = subprocess.run(

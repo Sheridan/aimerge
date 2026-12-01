@@ -127,9 +127,11 @@ feasible)`, offering the patch candidate when feasible and the overlay candidate
 not — the level ranking in `ladder.LEVELS` is unchanged.
 
 Undo: `config_edit.remove_patches_by_run(run_id, patches_dir=...)` deletes patch files whose audit
-header names the run (the file-level mirror of `remove_by_run`), called by the rollback path next
-to the `package.*` undo. Embedding the run id in the file name makes the write attributable and
-idempotent per run.
+header names the run — the file-level mirror of `remove_by_run`, with the same reach (only files
+carrying this run's marker, idempotent, directories left alone) and the same status: a library
+channel of the undo machinery, because this build has no CLI undo command and `remove_by_run`
+itself has no runtime caller. Embedding the run id in the file name makes the write attributable
+and idempotent per run.
 
 Rejected: applying a model-authored diff (that is executing model output, which the whitelist
 exists to prevent); a generic "run this command with this content" action (a second execution

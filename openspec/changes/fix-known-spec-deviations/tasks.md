@@ -38,23 +38,26 @@ request no input")
 ## 3. User-patch level of the ladder (design D3, spec: overlay-patching "Minimal-intervention
 ladder")
 
-- [ ] 3.1 `ladder.user_patch_feasible(portage_tree, cat, pn)` — true when the package's `files/`
+- [x] 3.1 `ladder.user_patch_feasible(portage_tree, cat, pn)` — true when the package's `files/`
       directory carries a `*.patch`/`*.diff`
-- [ ] 3.2 `agent.typed_variants`: compute feasibility once, pass it to `overlay_justified`
+- [x] 3.2 `agent.typed_variants`: compute feasibility once, pass it to `overlay_justified`
       instead of the literal `False`; emit the `user-patch` candidate when feasible, the
       `overlay-copy` candidate only when it is not
-- [ ] 3.3 `cli._apply_action` handles `{"type": "user-patch", "cpv", "patch_path", "reason"}`:
+- [x] 3.3 `cli._apply_action` handles `{"type": "user-patch", "cpv", "patch_path", "reason"}`:
       containment check against `PORTDIR/<cat>/<pn>/files/`, then
       `config_edit.apply_user_patch(..., name=f"20-aimerge-{run_id}", journal_id=run.run_id)`
-- [ ] 3.4 Refusal path like `package-edit`: one stderr line, `{"status": "rejected", …}` with
+- [x] 3.4 Refusal path like `package-edit`: one stderr line, `{"status": "rejected", …}` with
       `retry_cycle`, no traceback; nothing partially written
-- [ ] 3.5 `config_edit.remove_patches_by_run(run_id, patches_dir=...)` deletes the patch files
-      whose audit header names the run; wire it into the rollback path next to `remove_by_run`
-- [ ] 3.6 Tests: consent menu for a compile incident with a tree patch offers the patch and no
+- [x] 3.5 `config_edit.remove_patches_by_run(run_id, patches_dir=...)` deletes the patch files
+      whose audit header names the run — the mirror of `remove_by_run`, and like it a library
+      channel: this build has no CLI undo command and `remove_by_run` has no runtime caller, so
+      there is no rollback call site to wire it into (found while implementing; design D3 notes
+      it, README group 7 documents both)
+- [x] 3.6 Tests: consent menu for a compile incident with a tree patch offers the patch and no
       overlay copy; without a patch the overlay is offered; applied patch lands at
       `/etc/portage/patches/<cat>/<pn>/20-aimerge-<run>.diff` with the audit header; a patch path
       outside the package's `files/` is refused; `--rollback` removes the patch and is idempotent
-- [ ] 3.7 Traceability anchors for the touched requirements are updated in the same files
+- [x] 3.7 Traceability anchors for the touched requirements are updated in the same files
 
 ## 4. Generated prompt writer (design D4, spec: config-prompts "Prompt layout")
 

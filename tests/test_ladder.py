@@ -67,3 +67,37 @@ def test_gc_suggests_after_tree_fix_no_autoremove():
     cands = ladder.gc_candidates(reg, tree_fixed=lambda cpv: cpv == "cat/pkg-1.0")
     assert [c["cpv"] for c in cands] == ["cat/pkg-1.0"]
     assert "cat/keep-2" in reg
+
+
+# --- feasibility of the user-patch level (spec: overlay-patching) ---
+
+
+def _tree(tmp_path, *names):
+    files = tmp_path / "tree" / "app-misc" / "foo" / "files"
+    files.mkdir(parents=True)
+    for name in names:
+        (files / name).write_text("--- a\n+++ b\n")
+    return tmp_path / "tree"
+
+
+def test_a_patch_in_the_tree_makes_the_level_feasible(tmp_path):
+    tree = _tree(tmp_path, "0001-fix-build.patch")
+    assert ladder.user_patch_feasible(str(tree), "app-misc", "foo")
+    assert [p.name for p in ladder.patch_candidates(str(tree), "app-misc", "foo")] == [
+        "0001-fix-build.patch"]
+
+
+def test_a_patch_in_a_version_subdirectory_counts(tmp_path):
+    files = tmp_path / "tree" / "app-misc" / "foo" / "files" / "1.0"
+    files.mkdir(parents=True)
+    (files / "fix.diff").write_text("--- a\n+++ b\n")
+    assert ladder.user_patch_feasible(str(tmp_path / "tree"), "app-misc", "foo")
+
+
+def test_nothing_to_apply_means_the_level_is_not_feasible(tmp_path):
+    tree = _tree(tmp_path, "README")  # a files/ dir without patches
+    assert not ladder.user_patch_feasible(str(tree), "app-misc", "foo")
+    assert not ladder.user_patch_feasible(str(tree), "app-misc", "absent")
+    # no tree at all (prefix install, no portage): the conservative answer
+    assert not ladder.user_patch_feasible(None, "app-misc", "foo")
+    assert not ladder.user_patch_feasible("", "app-misc", "foo")

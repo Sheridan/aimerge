@@ -2104,3 +2104,78 @@ def test_apply_action_defaults_to_the_production_repos_conf():
 
     default = inspect.signature(cli._apply_action).parameters["overlay_repos_conf"].default
     assert default == overlay_mod.REPOS_CONF
+
+
+# --- the user-patch level of the ladder (spec: overlay-patching, design D3) ---
+
+
+def _user_patch_tree(tmp_path):
+    files = tmp_path / "tree" / "app-misc" / "foo" / "files"
+    files.mkdir(parents=True)
+    patch = files / "0001-fix-build.patch"
+    patch.write_text("--- a\n+++ b\n")
+    return tmp_path / "tree", patch
+
+
+def test_apply_action_user_patch_writes_the_audited_patch(tmp_path, capsys):
+    tree, patch = _user_patch_tree(tmp_path)
+    patches = tmp_path / "etc" / "patches"
+    run = type("R", (), {"run_id": "run7"})()
+    res = cli._apply_action(
+        {"type": "user-patch", "cpv": "app-misc/foo-1.0", "patch_path": str(patch),
+         "reason": "aimerge repair after 'compile' incident"},
+        run=run, patches_dir=str(patches), portage_tree=str(tree))
+    assert res["status"] == "applied"
+    written = pathlib.Path(res["path"])
+    assert written == patches / "app-misc" / "foo" / "20-aimerge-run7.diff"
+    first = written.read_text().splitlines()[0]
+    assert first.startswith("# aimerge:") and "run7" in first and "aimerge repair" in first
+    assert "--- a" in written.read_text()  # the bytes came from the tree unchanged
+    assert f"writing patch {written}" in capsys.readouterr().err
+
+
+def test_apply_action_user_patch_refuses_a_path_outside_the_package(tmp_path, capsys):
+    tree, _patch = _user_patch_tree(tmp_path)
+    outside = tmp_path / "evil.patch"
+    outside.write_text("--- a\n+++ b\n")
+    run = type("R", (), {"run_id": "run8"})()
+    res = cli._apply_action(
+        {"type": "user-patch", "cpv": "app-misc/foo-1.0", "patch_path": str(outside)},
+        run=run, patches_dir=str(tmp_path / "patches"), portage_tree=str(tree))
+    assert res["status"] == "rejected" and res["retry_cycle"] is True
+    assert "user-patch refused" in capsys.readouterr().err
+    assert not (tmp_path / "patches").exists() or list((tmp_path / "patches").rglob("*")) == []
+
+
+def test_apply_action_user_patch_follows_no_symlink_out_of_the_tree(tmp_path):
+    tree, _patch = _user_patch_tree(tmp_path)
+    secret = tmp_path / "secret.patch"
+    secret.write_text("--- a\n+++ b\n")
+    link = tmp_path / "tree" / "app-misc" / "foo" / "files" / "escape.patch"
+    link.symlink_to(secret)
+    run = type("R", (), {"run_id": "run9"})()
+    res = cli._apply_action(
+        {"type": "user-patch", "cpv": "app-misc/foo-1.0", "patch_path": str(link)},
+        run=run, patches_dir=str(tmp_path / "patches"), portage_tree=str(tree))
+    assert res["status"] == "rejected"  # realpath containment, not string prefixes
+
+
+def test_apply_action_user_patch_without_a_tree_is_refused(tmp_path, capsys):
+    _tree, patch = _user_patch_tree(tmp_path)
+    run = type("R", (), {"run_id": "run10"})()
+    res = cli._apply_action(
+        {"type": "user-patch", "cpv": "app-misc/foo-1.0", "patch_path": str(patch)},
+        run=run, patches_dir=str(tmp_path / "patches"), portage_tree="")
+    assert res["status"] == "rejected"
+    assert "no portage tree" in capsys.readouterr().err
+
+
+def test_apply_action_user_patch_is_scored_through_the_plan(tmp_path):
+    """the matrix needs the level of the package the patch touches (risk-tiers):
+    a patch for a boot-tier package is not a rest-tier fix"""
+    from aimerge.plan import Plan, PlanEntry
+
+    plan = Plan(entries=[PlanEntry("app-misc/foo-1.0", 1, "hint")])
+    spec = {"key": "k", "title": "t",
+            "action": {"type": "user-patch", "cpv": "app-misc/foo-1.0", "patch_path": "/x"}}
+    assert cli._variant_tiers(spec, plan) == (1,)
