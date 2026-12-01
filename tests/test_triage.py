@@ -119,7 +119,7 @@ def test_slice_cap_banner_points_at_the_artifact():
     text = LIVE_DEGRADED * 40
     s = triage.build_slice(text, cap_bytes=600, path="/var/lib/aimerge/runs/r1/plan-output.txt")
     assert len(s.encode("utf-8")) <= 600
-    assert s.endswith("[capped; полный текст: /var/lib/aimerge/runs/r1/plan-output.txt]")
+    assert s.endswith("[capped; full text: /var/lib/aimerge/runs/r1/plan-output.txt]")
 
 
 def test_slice_overlapping_windows_are_merged_once():

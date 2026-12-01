@@ -119,8 +119,8 @@ def plan_digest(plan, estimate=genlop_estimate, stream=None, summarize=None,
     (enrichment must never break emerge's own flow). `severity_slice` (spec:
     plan-triage) is the capped degraded-plan evidence block riding the call.
     `answers_path` names the run's level-answers document, and only names it: the
-    digest points at the justifications instead of reciting them (spec:
-    run-reporting, «Отчёт ссылается, а не пересказывает»)."""
+    digest points at the justifications instead of reciting them
+    (spec: run-reporting "Level justifications as a run artifact")."""
     stream = sys.stdout if stream is None else stream
     dist = plan.distribution
     lines = ["aimerge plan digest:"]
@@ -132,20 +132,20 @@ def plan_digest(plan, estimate=genlop_estimate, stream=None, summarize=None,
         lines.append(ui.paint(stream, ui.color_sgr(ui.TIER_GRADIENT.get(tier)), line))
     sources = Counter(e.tier_source for e in plan.entries)
     if len(sources) > 1:
-        # who said each level (spec: «Источник уровня риска различим»): a rule or a
-        # declaration must never read like an answer of the model
+        # (spec: risk-tiers "Risk-tier source is distinguishable"): who said each
+        # level: a rule or a declaration must never read like an answer of the model
         lines.append("  levels by source: " + ", ".join(
             f"{source} {sources[source]}"
             for source in sorted(sources, key=lambda name: (-sources[name], name))))
     if answers_path:
-        # and where each level's justification can be read (spec: run-reporting,
-        # «Отчёт ссылается, а не пересказывает»): a path, never the text
+        # (spec: run-reporting "Level justifications as a run artifact"): where
+        # each level's justification can be read — a path, never the text
         lines.append(f"  level justifications: {answers_path}")
     unresearched = sources.get("fallback", 0)
     if unresearched:
-        # the consequence named, not just the distribution (spec: progress-logging,
-        # «Неразобранные видны в итоге»): these packages sit at the conservative
-        # level because nothing researched them — a ceiling, or no model at all
+        # (spec: progress-logging "Estimate distinguishes analysis methods"): the
+        # consequence named, not just the distribution: these packages sit at the
+        # conservative level because nothing researched them — a ceiling, or no model
         lines.append(ui.paint(stream, ui.color_sgr(ui.TIER_GRADIENT.get(1)),
                               f"  {unresearched} pkg(s) were not researched and sit at "
                               "the conservative level"))

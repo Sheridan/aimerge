@@ -637,7 +637,8 @@ def _maybe_agent(
         print(ui.info("agent proposal:"), file=sys.stderr)
         if shown_live:
             # the text was already shown line by line while streaming (spec:
-            # однократный показ) — keep the header, skip the reprint
+            # llm-streaming "Single display of each model turn") — keep the header,
+            # skip the reprint
             print(ui.info("  (the proposal was shown live above)"), file=sys.stderr)
         else:
             ui.paint_llm_block(proposal, cfg.llm_colors, sys.stderr)
@@ -645,7 +646,7 @@ def _maybe_agent(
     except LimitExhausted as exc:
         # a limit hit is not a broken agent (design D5): an agent_fn that
         # could not settle it itself still finishes the run quietly — never
-        # the «agent unavailable» line, never a changed exit code
+        # the "agent unavailable" line, never a changed exit code
         print(ui.err(f"agent limit exhausted: {exc}; no proposal was issued"), file=sys.stderr)
         return None
     except Exception as exc:  # agent must never mask the original failure rc
@@ -804,8 +805,8 @@ def _post_run_digest(run, output, config_path, runs_dir, verbose: bool = False) 
             run.changelog = ui.strip_ansi(text)
             if run.tier_answers:
                 # the changelog digest points at the levels' justifications instead of
-                # pasting them in (spec: run-reporting, «Отчёт ссылается, а не
-                # пересказывает»)
+                # pasting them in (spec: run-reporting — the report references, it
+                # does not retell)
                 ref = f"risk-level justifications: {run.tier_answers}"
                 print(ui.info(ref), file=sys.stderr)
                 run.changelog += "\n" + ref
@@ -1002,8 +1003,8 @@ def main(
         cfg = load_config(config_path)
         # levels the operator declared in /etc/portage/aimerge/tiers win over
         # everything the classifier can do, and every trouble reading that
-        # directory is said out loud (spec: risk-tiers, «Объявление уровня не
-        # читается молча»)
+        # directory is said out loud (spec: risk-tiers "Tier declaration is not read
+        # silently")
         tiers_dir = os.environ.get("AIMERGE_TIERS_DIR") or cfg.tiers_dir
         declarations = read_declarations(tiers_dir)
         for line in declarations.warnings:
@@ -1040,8 +1041,8 @@ def main(
             "sources": dict(source_counts(plan.entries)),
         }
         state.save_run(run, runs_dir)
-        # the answers the levels rest on, one document per run (spec: risk-tiers,
-        # «Ответ классификации образует агрегат прогона»). A run that classified
+        # the answers the levels rest on, one document per run (spec: risk-tiers
+        # "Classification response forms a run aggregate"). A run that classified
         # nothing — no endpoint to ask, an empty queue — leaves no file, and nobody
         # who reads such a run treats the missing file as damage.
         if cfg.endpoint:
@@ -1151,10 +1152,11 @@ def main(
                         + ((os.path.dirname(artifact_path),) if artifact_path else ())
                     ),
                     repairs=run.consent_repairs,
-                    # the run's answers, already capped (spec: risk-tiers, «Агрегат
-                    # читает советчик согласия»): a "why this level?" gets the row,
-                    # not a guess. Same directory as the plan artifact, so the jail
-                    # that lets the channel read the plan lets it read this too.
+                    # the run's answers, already capped (spec: consent-dialogue "Tier
+                    # and rationale answer comes from the aggregate"): a "why this
+                    # level?" gets the row, not a guess. Same directory as the plan
+                    # artifact, so the jail that lets the channel read the plan lets
+                    # it read this too.
                     tier_answers=answers_text,
                 )
                 consent_analyze = dialogue.analyze

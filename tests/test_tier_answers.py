@@ -112,8 +112,8 @@ def test_document_row_carries_level_source_reason_and_evidence(tmp_path):
 
 
 def test_cached_answer_of_an_earlier_run_is_not_nameless(tmp_path):
-    """spec: «Ответ из кэша прошлого прогона не безымянный» — a level read from the
-    cache answers a "why" even though no model spoke in this run."""
+    """(spec: risk-tiers "Classification response forms a run aggregate") — a level
+    read from the cache answers a "why" even though no model spoke in this run."""
     cache = tmp_path / "tiers.json"
     TierService(ScriptedClient(_leaky_answer()),
                 cache_path=cache).classify("dev-libs/glib-2.84.0")
@@ -141,7 +141,7 @@ def test_rule_written_cache_entry_is_not_quoted_as_a_model_opinion(tmp_path):
 
 @pytest.mark.parametrize("source", sorted(DETERMINISTIC_SOURCES))
 def test_deterministic_levels_are_marked_and_carry_no_answer(source, tmp_path):
-    """spec: «Детерминированный уровень не притворяется мнением модели»."""
+    """(spec: risk-tiers "Classification response forms a run aggregate")."""
     svc = TierService(None, cache_path=tmp_path / "tiers.json")
     if source == tiers.SOURCE_HINT:
         cls = svc.classify("sys-libs/glibc-2.42")
@@ -184,7 +184,7 @@ def test_ledger_keeps_one_row_per_package_and_survives_a_repeat(tmp_path):
 
 def test_document_of_an_unclassified_run_is_empty_and_legal():
     """A run that classified nothing leaves an empty document, and reading such a
-    run is not damage (spec: run-reporting, «Старый прогон читается»)."""
+    run is not damage (spec: run-reporting "Level justifications as a run artifact")."""
     doc = answer_document([], run_id="r0", generated="2026-11-30T00:00:00+0000")
     assert doc["packages"] == [] and doc["dropped"] == 0
     assert cap_answers(doc, 10)["truncated"] is False
@@ -229,7 +229,7 @@ def test_capping_keeps_every_strict_row_and_cuts_the_safe_tail():
 def test_answers_block_points_at_the_full_document_when_capped():
     path = "/var/lib/aimerge/runs/r1/tier-answers.json"
     block = answers_block(_big_doc(), 400, path)
-    assert block.endswith(f"[capped; полный текст: {path}]")
+    assert block.endswith(f"[capped; full text: {path}]")
     body = json.loads(block.split("\n[capped")[0])
     assert body["truncated"] is True and body["dropped"] >= 1
 
@@ -295,8 +295,8 @@ def test_incident_of_a_run_without_answers_is_untouched(doc):
 
 
 def test_reasoning_and_prose_never_reach_the_document(tmp_path):
-    """spec: «Классификация изолирована от общего контекста» — the row carries the
-    parsed answer, nothing of what the model wrapped around it."""
+    """(spec: risk-tiers "Classification is isolated from the shared context") — the
+    row carries the parsed answer, nothing of what the model wrapped around it."""
     svc = TierService(ScriptedClient(_leaky_answer()), cache_path=tmp_path / "tiers.json")
     svc.classify("dev-libs/glib-2.84.0")
     text = json.dumps(answer_document(svc.ledger(), run_id="r1"), ensure_ascii=False)
@@ -344,8 +344,9 @@ def test_the_incident_agent_sees_the_slice_and_no_classifier_chatter(tmp_path):
 
 
 def test_verbose_dump_is_noisy_and_the_document_is_identical(monkeypatch, tmp_path):
-    """spec: «Подробный вывод не открывает шлюз» — `-v` prints the request; the
-    document and what the model is shown afterwards do not change."""
+    """(spec: risk-tiers "Classification is isolated from the shared context") — `-v`
+    prints the request; the document and what the model is shown afterwards do not
+    change."""
     reply = {"choices": [{"message": {
         "content": f"{JUNK}\n{{\"tier\": 3, \"reason\": \"network daemon\"}}",
         "reasoning_content": REASONING}, "finish_reason": "stop"}]}
@@ -536,7 +537,7 @@ def test_digest_names_the_file_and_stays_quiet_without_it():
 
 
 def test_plan_digest_points_at_the_file_instead_of_reciting_it():
-    """spec: run-reporting, «Отчёт ссылается, а не пересказывает»."""
+    """(spec: run-reporting "Level justifications as a run artifact")."""
     plan = Plan(entries=[PlanEntry("sys-libs/glibc-2.42", 1, "hint"),
                          PlanEntry("app-editors/vim-9.1", 5, "llm")])
     text = plan_digest(plan, estimate=None, answers_path="/x/tier-answers.json")

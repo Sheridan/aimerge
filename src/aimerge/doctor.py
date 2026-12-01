@@ -27,7 +27,7 @@ def doctor_report(plan, estimate=genlop_estimate, stream=None) -> list[str]:
     # a conservative level says that nothing was researched, not that the package is
     # dangerous: on a plan that ran into the classification ceiling that is most of
     # the queue, and naming every one of them would bury the few packages the level
-    # was actually about (spec: progress-logging, «Неразобранные видны в итоге»)
+    # was actually about (spec: progress-logging "Estimate distinguishes analysis methods")
     named = [e for e in warned if e.tier_source != "fallback"]
     silent = len(warned) - len(named)
     warnings = [

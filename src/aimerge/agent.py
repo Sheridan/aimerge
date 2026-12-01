@@ -22,7 +22,7 @@ MAX_TOOL_CALLS = 14
 MAX_TOOL_RESULT_CHARS = 4000
 ASK_MAX_OPTIONS = 6
 
-# Limit-exhaustion dialogue (spec: Исчерпание лимита токенов, design D2/D3):
+# Limit-exhaustion dialogue (spec: agent-loop-consent "Token limit exhaustion", D2/D3):
 # three options on the standard mode channel, the question asked once per run.
 LIMIT_OPTIONS = [
     {"key": "continue",
@@ -475,7 +475,7 @@ class IncidentAgent:
         # Injectable question channel (design D3): callable(question, options) -> dict.
         self.ask_channel = ask_channel or self._ask_stdin
         # Limit-exhaustion seams: audit file (None -> gate.AUDIT_PATH at call
-        # time, test-injectable) and the «narrow» flag from the operator.
+        # time, test-injectable) and the "narrow" flag from the operator.
         self.audit_path = audit_path
         self._narrow = False
 
@@ -587,7 +587,7 @@ class IncidentAgent:
                 if name == "read_file_window":
                     limit = int(args.get("limit", 200))
                     if self._narrow:
-                        limit = min(limit, 50)  # «свернуть разбор»: shorter windows (D3)
+                        limit = min(limit, 50)  # narrowed analysis: shorter windows (D3)
                     out = self.sandbox.read_file_window(
                         args.get("path", ""), int(args.get("offset", 0)), limit
                     )
@@ -680,8 +680,8 @@ class IncidentAgent:
                 )
                 break
             except LimitExhausted as exc:
-                # a limit hit is a dialogue subject (spec: Исчерпание лимита),
-                # not a broken agent: verdict per mode channel (D2/D4)
+                # a limit hit is a dialogue subject, not a broken agent: verdict
+                # per mode channel (spec: agent-loop-consent "Token limit exhaustion", D2/D4)
                 messages, rounds, go_on = self._limit_verdict(
                     exc, incident, interactive, limit_asked, rounds)
                 limit_asked = True
@@ -708,7 +708,7 @@ class IncidentAgent:
         if not interactive:
             self._audit_limit(exc, incident)
             return exc.messages, rounds, False
-        if asked:  # spec: «Повторное исчерпание» — итог, без нового вопроса
+        if asked:  # spec: agent-loop-consent "Token limit exhaustion" — outcome, no new question
             return exc.messages, rounds, False
         answer = dict(self.ask_channel(
             f"Agent limit exhausted: {limit_reason(exc.reason)}. How should the analysis "
@@ -726,7 +726,7 @@ class IncidentAgent:
     @staticmethod
     def _limit_choice(answer: dict) -> str:
         """Map a channel answer onto an option key. No answer, EOF or free
-        text all mean «finish»: spending more token budget needs an explicit
+        text all mean "finish": spending more token budget needs an explicit
         operator choice."""
         if answer.get("status") != "answered":
             return "finish"
@@ -755,7 +755,7 @@ class IncidentAgent:
         return msgs
 
     def _finish_at_limit(self, result: AgentResult, exc: LimitExhausted, incident: dict) -> None:
-        """End the analysis with what was gathered (D3 «завершить»): a
+        """End the analysis with what was gathered (D3 "finish"): a
         truncated fragment is published marked as non-final (task 1.2), and
         the deterministic whitelist variants still travel with the result."""
         frag = (exc.partial.content or "").strip() if exc.partial else ""

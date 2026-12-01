@@ -1,4 +1,4 @@
-"""Run state machine with persistence (spec: run-reporting / машина состояний)."""
+"""Run state machine with persistence (spec: run-reporting / state machine)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ RUNS_DIR = "/var/lib/aimerge/runs"
 
 # The two artifacts every run may leave in its own directory: the full text of the
 # plan phase (spec: plan-triage) and the answers the levels were built on
-# (spec: risk-tiers, «Ответ классификации образует агрегат прогона»).
+# (spec: risk-tiers "Classification response forms a run aggregate").
 PLAN_ARTIFACT = "plan-output.txt"
 ANSWERS_ARTIFACT = "tier-answers.json"
 
@@ -100,10 +100,10 @@ def plan_artifact_path(run: RunState, runs_dir: str | Path = RUNS_DIR) -> str:
 
 
 def tier_answers_artifact_path(run: RunState, runs_dir: str | Path = RUNS_DIR) -> str:
-    """Where the run's risk-level answers live (spec: risk-tiers, «Ответ
-    классификации образует агрегат прогона»). A path is only a name: a run from
-    before this file existed, or one that classified nothing, simply has no file
-    there, and reading such a run is not an error."""
+    """Where the run's risk-level answers live
+    (spec: risk-tiers "Classification response forms a run aggregate"). A path is
+    only a name: a run from before this file existed, or one that classified
+    nothing, simply has no file there, and reading such a run is not an error."""
     return str(Path(runs_dir) / run.run_id / ANSWERS_ARTIFACT)
 
 

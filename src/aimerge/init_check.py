@@ -1,4 +1,4 @@
-"""Init-system detection (spec: cli-compat «Поддержка только systemd»).
+"""Init-system detection (spec: cli-compat "systemd-only support").
 
 The canonical systemd sign is the runtime directory /run/systemd/system; the
 fallback is the pid-1 process name. Anything unreadable or unknown counts as

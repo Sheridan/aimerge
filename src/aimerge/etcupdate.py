@@ -182,7 +182,7 @@ def apply_decision(
     finally:
         tmp.close()
     os.chmod(tmp.name, Path(new_path).stat().st_mode & 0o777)
-    os.replace(tmp.name, current)  # atomic, штатное средство (rename в тот же fs)
+    os.replace(tmp.name, current)  # atomic, the standard way (rename within one fs)
     if Path(new_path).exists():
         Path(new_path).unlink()
     return {"applied": True, "action": action, "path": current}

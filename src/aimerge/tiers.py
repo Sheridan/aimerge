@@ -87,7 +87,7 @@ TIER_MEANING: dict[int, str] = {
 
 UNKNOWN_TIER_NAME = "unknown tier"
 
-# How a level was obtained (spec: risk-tiers, «Источник уровня риска различим»).
+# How a level was obtained (spec: risk-tiers "Risk-tier source is distinguishable").
 # One place spells them out; `run.plan`, the digest and the report only carry the
 # tokens. `declared` is the operator's directory (D8), `operator` a level named in
 # the classification question (D9) — both are a person's word, never a model's.
@@ -118,7 +118,7 @@ TIER_WARNING: dict[int, str] = {
 }
 
 # Stems of the localized labels, matched as word prefixes (design D6). Deliberately
-# no entry for vague words ("критичный", "важный", "опасный"): a wrong tier is worse
+# no entry for vague words ("critical", "important", "dangerous"): a wrong tier is worse
 # than an unrecognized reply, because it can drive a mutation scenario.
 _LABEL_STEMS: dict[str, dict[int, tuple[str, ...]]] = {
     "Russian": {
@@ -236,8 +236,9 @@ def unknown_tier_reference(text: str, language: str = "English") -> str | None:
 
 def tier_from_text(text: str, language: str = "English") -> int | None:
     """Level named in free operator text (design D6): the ASCII token (any case,
-    hyphens/underscores ignored), `тир N`/`tier N`, or a localized label matched on
-    its stem. Ambiguous or absent mentions give None — never a guess."""
+    hyphens/underscores ignored), `tier N`/`level N` in either language, or a
+    localized label matched on its stem. Ambiguous or absent mentions give None —
+    never a guess."""
     norm = _normalize(text)
     m = re.search(rf"{_NUMBER_WORDS}\s*[:=]?\s*([1-5])\b", norm)
     if m:
@@ -297,7 +298,7 @@ def package_of(atom_or_cpv: str) -> str:
 def cpv_parts(cpv: str) -> tuple[str, str | None]:
     """`sys-libs/zlib-1.3.1:0/1::gentoo` -> (`sys-libs/zlib`, `1.3.1`). The split
     rule is `portage_compat._atom_cp`'s, so a declaration and the reverse-dependency
-    index read a name the same way; a bare `категория/имя` has no version."""
+    index read a name the same way; a bare `cat/pkg` has no version."""
     token = str(cpv).strip().strip("[]").split("::")[0].split(":")[0]
     token = re.sub(r"^[<>=~]*", "", token)
     if "/" not in token:
@@ -409,10 +410,10 @@ class Declarations:
 def read_declarations(tiers_dir: str | None = DECLARED_DIR) -> Declarations:
     """Read `/etc/portage/aimerge/tiers/<tier>/*` (D8) — never write it.
 
-    Every skip is a warning with a path (spec: «Объявление уровня не читается
-    молча»): a typo in a directory name must not look like "the operator declared
-    nothing". A directory that cannot be read costs its declarations and nothing
-    else, and the run continues."""
+    Every skip is a warning with a path (spec: risk-tiers "Tier declaration is not
+    read silently"): a typo in a directory name must not look like "the operator
+    declared nothing". A directory that cannot be read costs its declarations and
+    nothing else, and the run continues."""
     if not tiers_dir:
         return Declarations()
     root = Path(tiers_dir)
@@ -475,7 +476,7 @@ def _read_declaration_dir(level_dir: Path, tier: int, warnings: list[str]) -> li
             parsed = parse_declaration(tokens[0])
             if parsed is None:
                 warnings.append(f"{origin} is not a supported form "
-                                f"(use 'категория/имя' or '=категория/имя-версия'); "
+                                f"(use 'cat/pkg' or '=cat/pkg-version'); "
                                 "the line is skipped")
                 continue
             cp, version = parsed
@@ -608,8 +609,8 @@ class TierService:
         self._prior: dict = {}
         # a classification run may have several packages in flight (D5): the cache is
         # read-modify-write, so the whole of `_store` holds this lock — one writer at
-        # a time, and the file stays a complete JSON document (spec: «Параллельная
-        # классификация не портит кэш»)
+        # a time, and the file stays a complete JSON document (spec: risk-tiers —
+        # parallel classification must not corrupt the cache)
         self._write_lock = threading.Lock()
         # what the service answered in THIS run, per package (change
         # tier-answer-aggregate D6): the aggregate is built from this, so an
@@ -737,7 +738,8 @@ class TierService:
     def prior_level(self, cp: str, evidence: PackageEvidence | None = None) -> int | None:
         """A level already recorded for this package under a DIFFERENT key: a v1
         record, or a v2 record of another flag layout. It is history for the new
-        request, never the answer itself (spec: «Старые записи не выброшены»)."""
+        request, never the answer itself (spec: risk-tiers — old records are not
+        discarded)."""
         self._load()
         legacy = self._prior.get(cp)
         if legacy:
@@ -761,7 +763,8 @@ class TierService:
         it feeds is a snapshot of one plan, while the cache holds what was measured
         under a flag layout. An answer read from an earlier run's cache arrives here
         too, which is how a package the model was never asked about in this run
-        still carries a reason (spec: «Ответ из кэша прошлого прогона не безымянный»).
+        still carries a reason (spec: risk-tiers — an answer from a past run's cache
+        is not anonymous).
 
         `obtained` names who produced a cached answer — the cache keeps its own
         provenance, and a level a rule wrote months ago must not read as the words
@@ -788,7 +791,7 @@ class TierService:
             "evidence": cls.evidence, "reason": cls.reason, "why": why,
             # deterministic means the text is ours: no model reasoned about this
             # package, so nothing in its row may be quoted as an opinion (spec:
-            # «Детерминированный уровень не притворяется мнением модели»)
+            # risk-tiers — a deterministic tier does not pose as a model opinion)
             "deterministic": cls.source in DETERMINISTIC_SOURCES
             or (obtained or cls.source) in DETERMINISTIC_SOURCES,
         }
@@ -877,8 +880,8 @@ class TierService:
         self._store(cp, tier, reason, evidence=evidence, summary=summary, answer=answer)
         # only the parsed answer is remembered: whatever the model wrapped around the
         # JSON — reasoning, prose, a second attempt — stays outside the aggregate and
-        # therefore outside everything the aggregate is fed into (spec:
-        # «Классификация изолирована от общего контекста»)
+        # therefore outside everything the aggregate is fed into (spec: risk-tiers
+        # "Classification is isolated from the shared context")
         return self.note(atom_or_cpv,
                          Classification(cp, tier, SOURCE_LLM, reason, evidence=evidence.source),
                          evidence=evidence, summary=summary, answer=answer)
@@ -905,13 +908,14 @@ class TierService:
         entries[self.key_for(cp, evidence)] = {
             "tier": tier,
             "reason": reason,
-            # who answered: a model or the deterministic rule (spec: «Источник
-            # уровня риска различим»). A hit is still served as `cache`; this is
-            # the provenance of what the cache holds.
+            # who answered: a model or the deterministic rule (spec: risk-tiers
+            # "Risk-tier source is distinguishable"). A hit is still served as
+            # `cache`; this is the provenance of what the cache holds.
             "source": source,
             "answer": answer or {},
             "flags_key": list(flag_state(evidence.iuse, evidence.use_state)) if collected else [],
-            # the whole snapshot, not only the key's subset (spec: «Полный снимок сохраняется»)
+            # the whole snapshot, not only the key's subset (spec: risk-tiers —
+            # the full snapshot is stored)
             "use_state": list(full_use_state(evidence.iuse, evidence.use_state) or ()) if collected else [],
             "deps_summary": summary or {},
             "in_system": bool(evidence and evidence.in_system),
@@ -923,7 +927,8 @@ class TierService:
     def conservative(self, atom_or_cpv: str, reason: str,
                      evidence: PackageEvidence | None = None) -> Classification:
         """The conservative level from outside the service (the plan loop needs it
-        when the budget ran out — spec: «Обращения к модели ограничены потолком»)."""
+        when the budget ran out; spec: risk-tiers "Model calls are bounded by a run
+        ceiling")."""
         cp = package_of(atom_or_cpv)
         return self.note(atom_or_cpv, self._fallback(cp, reason, evidence), evidence=evidence)
 
@@ -983,11 +988,11 @@ def _mirror_ownership(path: Path, tmp: str) -> None:
 
 
 def _parse_tier_json(text: str) -> tuple[int, str] | None:
-    """One package, one answer (spec: «Уровень пакета определяет ответ про этот
-    пакет»). A reply that carries a nested object or list is answering for more
-    than the package it was asked about: measured on a batch of eight, such an
-    answer softened `virtual/os-headers` from `boot` to `rest`, so the whole reply
-    is refused rather than partly believed."""
+    """One package, one answer (spec: risk-tiers "Package tier is defined by the
+    response about that package"). A reply that carries a nested object or list is
+    answering for more than the package it was asked about: measured on a batch of
+    eight, such an answer softened `virtual/os-headers` from `boot` to `rest`, so
+    the whole reply is refused rather than partly believed."""
     m = re.search(r"\{.*\}", text, re.DOTALL)
     if not m:
         return None
@@ -1190,7 +1195,7 @@ def _suspect_entries(text: str) -> int:
 # Change tier-answer-aggregate D2/D3: one document per run, one row per package,
 # the strict end first so that a cut removes the safe tail and never a `boot`.
 ANSWER_DOC_VERSION = 1
-ANSWER_BANNER = "\n[capped; полный текст: {path}]"
+ANSWER_BANNER = "\n[capped; full text: {path}]"
 
 
 def answer_document(rows, *, run_id: str = "", generated: str | None = None) -> dict:
@@ -1201,7 +1206,7 @@ def answer_document(rows, *, run_id: str = "", generated: str | None = None) -> 
 
     Nothing here invents a reason: a deterministic level carries the deterministic
     text the rule produced, and an answer of the model carries the model's own JSON
-    (spec: «Детерминированный уровень не притворяется мнением модели»)."""
+    (spec: risk-tiers — a deterministic tier does not pose as a model opinion)."""
     ordered = sorted(rows, key=lambda row: (row.get("tier", 1), row.get("cp", "")))
     return {
         "version": ANSWER_DOC_VERSION,
@@ -1222,7 +1227,7 @@ def cap_answers(doc: dict, budget_bytes: int, path: str | None = None) -> dict:
 
     The count is honest (whole packages, not characters) because the operator has to
     tell "the model said nothing about the rest" from "the rest was not sent"
-    (spec: «Агрегат усечения не теряет строгого»)."""
+    (spec: risk-tiers "Aggregate truncation does not lose the strict")."""
     capped = dict(doc)
     packages = list(doc.get("packages") or [])
     capped["packages"] = packages

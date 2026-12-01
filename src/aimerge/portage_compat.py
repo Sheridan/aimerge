@@ -264,7 +264,7 @@ class PortageContext:
         return self._reverse
 
     def reverse_deps(self, cp: str) -> tuple[str, ...]:
-        """Installed packages that depend on `категория/имя`."""
+        """Installed packages that depend on `cat/pkg`."""
         return self.reverse_deps_index().get(cp, ())
 
     def depends_on(self, cpv: str) -> tuple[str, ...]:

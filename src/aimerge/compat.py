@@ -1,4 +1,4 @@
-"""Runtime version compatibility check (spec: cli-compat / Привязка версии к portage)."""
+"""Runtime version compatibility check (spec: cli-compat "Version tied to portage")."""
 
 from __future__ import annotations
 

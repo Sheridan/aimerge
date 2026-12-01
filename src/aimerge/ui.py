@@ -211,8 +211,9 @@ def _dump_struct(key: str, value, field_limit: int, sep: str = ", ") -> list[str
 
 
 def _dump_message(index: int, msg, field_limit: int) -> list[str]:
-    """One block per message (spec «Сообщения по блоку»): № · role · size ·
-    preview; tool-calls as name(args), tool results as k=v pairs."""
+    """One block per message (spec: progress-logging "Human-readable request dump"):
+    № · role · size · preview; tool-calls as name(args), tool results as k=v
+    pairs."""
     if not isinstance(msg, dict):
         return [f"  [{index}] {_dump_atom(msg, field_limit)}"]
     ident = f"[{index}] {msg.get('role', '?')}"

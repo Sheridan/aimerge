@@ -96,7 +96,7 @@ class PlanEntry:
     tier: int
     tier_source: str
     # "collected" | "unavailable" | "none": whether a host snapshot backed the
-    # level (spec: risk-tiers, «Снимок недоступен — классификация не блокируется»)
+    # level (spec: risk-tiers — an unavailable snapshot does not block classification)
     tier_evidence: str = "none"
 
 
@@ -113,9 +113,9 @@ class Plan:
 
 
 class TierBudget:
-    """How much model work one plan is allowed (spec: «Обращения к модели
-    ограничены потолком прогона»): a number of calls and a wall clock, either axis
-    off at zero.
+    """How much model work one plan is allowed (spec: risk-tiers "Model calls are
+    bounded by a run ceiling"): a number of calls and a wall clock, either axis off
+    at zero.
 
     The ceiling is *granted*, not fixed: `extend()` adds one more segment of the
     same size, which is what the operator's "continue" means (D7). Time is spent
@@ -178,9 +178,9 @@ class TierBudget:
 
 def estimate_line(total: int, pending: int, evidence_seconds: float,
                   per_call: float = CLASSIFY_SECONDS_PER_CALL) -> str:
-    """The estimate printed before the first model call (spec: progress-logging,
-    «Прогресс риск-тирования плана»): what is queued, what still needs the model,
-    and what that is expected to cost — including the snapshot work already done."""
+    """The estimate printed before the first model call (spec: progress-logging
+    "Plan risk-tiering progress"): what is queued, what still needs the model, and
+    what that is expected to cost — including the snapshot work already done."""
     return (f"plan has {total} package(s), {pending} without a cached risk tier "
             f"(~{format_duration(round(pending * per_call))} of model calls at "
             f"~{per_call:.0f}s each, ~{format_duration(round(evidence_seconds))} "
@@ -189,10 +189,10 @@ def estimate_line(total: int, pending: int, evidence_seconds: float,
 
 def breakdown_lines(routes: Routes, budget: TierBudget | None,
                     per_call: float = CLASSIFY_SECONDS_PER_CALL) -> list[str]:
-    """The two lines that say HOW the plan gets its levels (spec: «Смета различает
-    способы разбора»): what is already closed without the model, and what the
-    ceiling means for the rest. Silence is honest too — a plan the host already
-    knows needs neither line."""
+    """The two lines that say HOW the plan gets its levels (spec: progress-logging
+    "Estimate distinguishes analysis methods"): what is already closed without the
+    model, and what the ceiling means for the rest. Silence is honest too — a plan
+    the host already knows needs neither line."""
     lines = []
     closed = [(SOURCE_DECLARED, len(routes.declared)), ("hint", len(routes.hint)),
               ("cache", len(routes.cache)), ("heuristic", len(routes.heuristic))]
@@ -218,11 +218,11 @@ def breakdown_lines(routes: Routes, budget: TierBudget | None,
 
 def preliminary_summary(entries: list[PlanEntry], pending: int, budget: TierBudget,
                         per_call: float = CLASSIFY_SECONDS_PER_CALL) -> list[str]:
-    """The preliminary result of the research (spec: «Предварительный итог
-    разбора»), printed on the boundary — where the operator is asked, and where
-    nobody is. Levels are named, never numbered, and the number of packages left
-    without a level is said out loud: a plan that was not researched must not look
-    like a plan that was."""
+    """The preliminary result of the research (spec: progress-logging "Preliminary
+    analysis summary"), printed on the boundary — where the operator is asked, and
+    where nobody is. Levels are named, never numbered, and the number of packages
+    left without a level is said out loud: a plan that was not researched must not
+    look like a plan that was."""
     # a conservative fallback is not a research result: counting it as decided would
     # make an unresearched plan look researched in exactly the line that exists to
     # tell the operator it is not
@@ -242,8 +242,8 @@ def preliminary_summary(entries: list[PlanEntry], pending: int, budget: TierBudg
 
 
 def source_counts(entries) -> Counter:
-    """How the plan's levels were obtained (spec: «Источник уровня риска
-    различим») — the digest line and the run report read the same counts."""
+    """How the plan's levels were obtained (spec: risk-tiers "Risk-tier source is
+    distinguishable") — the digest line and the run report read the same counts."""
     return Counter(entry.tier_source for entry in entries)
 
 
@@ -264,9 +264,9 @@ def collect_evidence(cpvs, context=None, *, system_cps=None, in_system=None):
 
     Packages settled by a deterministic hint or declared by the operator are not in
     `cpvs` at all: a hint needs no host, and a declaration is the operator's word,
-    not a measurement (spec: «Объявленный пакет не исследуется»). A host without
-    portage (or a portage API that stopped cooperating) yields `unavailable`
-    evidence for every package instead of an exception (D9)."""
+    not a measurement (spec: risk-tiers — a declared package is not explored). A
+    host without portage (or a portage API that stopped cooperating) yields
+    `unavailable` evidence for every package instead of an exception (D9)."""
     in_system = in_system or set()
     evidences = {}
     for cpv in cpvs:
@@ -297,11 +297,12 @@ def collect_evidence(cpvs, context=None, *, system_cps=None, in_system=None):
 @dataclass
 class Routes:
     """Which way each package of the plan reaches its level, computed once before
-    the first model call (spec: «Смета различает способы разбора»).
+    the first model call (spec: progress-logging "Estimate distinguishes analysis
+    methods").
 
     The route is decided up front for the whole plan, so the final distribution
-    cannot depend on the order of the loop or on how many calls ran at once
-    (spec: «Распределение уровней не зависит от обхода»)."""
+    cannot depend on the order of the loop or on how many calls ran at once (spec:
+    risk-tiers "Tier distribution is independent of traversal")."""
 
     declared: list[str] = field(default_factory=list)
     hint: list[str] = field(default_factory=list)
@@ -480,8 +481,8 @@ def classify_queue(cpvs, tier_service, *, context=None, system_atoms=None,
     `announce` is the shared activity channel (stderr); `None` keeps the caller's
     stdout untouched and prints nothing, which is how tests and non-plan callers
     use it. No client means no estimate, no progress lines and no ceiling: the
-    conservative fallback stays as silent as it always was (spec: «Модель недоступна
-    — смета не врёт»).
+    conservative fallback stays as silent as it always was (spec: progress-logging —
+    a model that is unavailable does not make the estimate lie).
 
     `ask` (D7) is the channel of the boundary question — the same shape as
     `announce`: `None` where nobody can answer, a collector in tests."""
@@ -491,7 +492,7 @@ def classify_queue(cpvs, tier_service, *, context=None, system_atoms=None,
     world = _set_members(context, "world") if world_atoms is None \
         else {package_of(atom) for atom in world_atoms}
     # a hint and a declaration settle the level without the host, so neither joins
-    # the scan (spec: risk-tiers, «Объявленный пакет не исследуется»)
+    # the scan (spec: risk-tiers — a declared package is not explored)
     scanned = [cpv for cpv in cpvs
                if package_of(cpv) not in tier_service.hints
                and tier_service.declared(cpv) is None]
@@ -529,8 +530,8 @@ def classify_queue(cpvs, tier_service, *, context=None, system_atoms=None,
 
     # Everything the host already answers is settled here, in plan order, before the
     # first model call: a deterministic level needs neither a progress line nor a
-    # slot of the budget (spec: «Полное попадание в кэш SHALL не порождать строк
-    # прогресса»).
+    # slot of the budget (spec: progress-logging — a full cache hit adds no progress
+    # line).
     for cpv in routes.declared + routes.hint + routes.cache + list(routes.heuristic):
         remember(cpv, classify_one(cpv))
 
@@ -583,8 +584,8 @@ def classify_queue(cpvs, tier_service, *, context=None, system_atoms=None,
             chosen = set(targets)
             for cpv in targets:
                 # the ledger wants this row too: a level the operator named is part
-                # of the run's answers, signed as theirs (spec: «Слово оператора
-                # отделено от слова модели»)
+                # of the run's answers, signed as theirs (spec: risk-tiers — the
+                # operator's word is separated from the model's word)
                 tier_service.note(cpv, Classification(
                     package_of(cpv), level, SOURCE_OPERATOR,
                     "named by the operator in this run, not researched", "none"))
@@ -614,7 +615,7 @@ def _run_concurrently(cpvs, run_one, concurrency: int) -> None:
     """The model calls of one batch at once (D5), results identical to one at a time:
     the cache write stays serialized inside `TierService`, and the route of every
     package was decided before the batch, so the outcome cannot depend on the order
-    of completion (spec: «Распределение уровней не зависит от обхода»)."""
+    of completion (spec: risk-tiers "Tier distribution is independent of traversal")."""
     if not cpvs:
         return
     from concurrent.futures import ThreadPoolExecutor

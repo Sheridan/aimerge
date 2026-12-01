@@ -97,7 +97,7 @@ class _LiveWriter:
 
     def finalize(self) -> None:
         """Terminate the unfinished streamed line before any activity line
-        follows (spec: строка активности с новой строки)."""
+        follows (spec: llm-streaming "Styling of streaming output")."""
         if self._block == "content":
             self._flush_pending()
         elif self._block == "reasoning":
@@ -188,7 +188,7 @@ def _accumulate(chunks, on_delta=None):
 
 
 class LimitExhausted(LLMError):
-    """Distinguishable 'a limit was hit' signal (spec: Исчерпание лимита токенов):
+    """Distinguishable 'a limit was hit' signal (spec: agent-loop-consent "Token limit exhaustion"):
     reason is "tokens" (endpoint truncated the answer) or "rounds" (tool-loop
     budget). Carries the partial answer and the message history so the operator
     can resume the analysis from where it stopped."""

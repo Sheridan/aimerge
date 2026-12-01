@@ -183,7 +183,7 @@ def build_slice(text: str, cap_bytes: int = SLICE_CAP_BYTES, path: str | None = 
             merged[-1][1] = max(merged[-1][1], end)
         else:
             merged.append([start, end])
-    banner = f"\n[capped; полный текст: {path}]" if path else "\n[capped]"
+    banner = f"\n[capped; full text: {path}]" if path else "\n[capped]"
     budget = max(0, cap_bytes - len(banner.encode("utf-8")))
     parts: list[str] = []
     used = 0
