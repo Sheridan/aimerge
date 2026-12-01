@@ -1,253 +1,269 @@
 # aimerge
 
-AI-ассистированная обёртка над Gentoo `emerge`: исполняет сам `emerge`
-(passthrough), а сбои чинит LLM-агент в песочнице, с явным согласием
-человека на мутации системы и путём отката. Версия проекта жёстко
-привязана к `sys-apps/portage` (совместимость по major.minor).
+An AI-assisted wrapper around Gentoo's `emerge`: it runs `emerge` itself
+(passthrough) and has an LLM agent fix the failures in a sandbox, with explicit
+human consent for system mutations and a rollback path. The project version is
+tied to `sys-apps/portage` (compatibility by major.minor).
 
-**Требование: systemd.** Мутационные прогоны (установка, `-a` без `-p`)
-на не-systemd хосте отклоняются с кодом выхода 6 — `emerge` не запускается
-вовсе. Read-only режимы (`-p/--pretend`, `--changelog`, `--version`/`--help`)
-работают и на другом init, с предупреждением в stderr. Агент рекомендует
-только `systemctl`/`journalctl`; OpenRC-сценарии не поддерживаются.
+**Requirement: systemd.** Mutating runs (an install, `-a` without `-p`) on a
+non-systemd host are refused with exit code 6 — `emerge` is not started at all.
+Read-only modes (`-p/--pretend`, `--changelog`) work under a different init, with a
+warning on stderr; `--version`/`--help` are answered before that check, so no warning. The agent recommends only
+`systemctl`/`journalctl`; OpenRC scenarios are not supported.
 
-Коды выхода: `0` — успех; `3` — portage недоступен; `4` — несовместимость
-версий; `5` — отказ от merge без точки восстановления или `--rollback`
-без точек/без согласия в неинтерактиве; `6` — не-systemd
-хост (мутация отклонена); `7` — гейт автономности запретил merge до мутаций
-(fail-closed, включая неписьемый аудит); `130` — оператор прервал
-consent-диалог в обычном интерактивном запуске (ноль изменений; в `-a`
-отказ, как прежде, завершает прогон кодом `0`); прочее — код возврата `emerge`.
+Exit codes: `0` — success; `3` — portage unavailable; `4` — version
+incompatibility; `5` — a merge refused without a restore point, or `--rollback`
+with no points / no consent in noninteractive mode; `6` — non-systemd host
+(mutation refused); `7` — the autonomy gate forbade the merge before any mutation
+(fail-closed, including a non-writable audit log); `130` — the operator interrupted
+the consent dialog in a normal interactive run (zero changes; in `-a` a refusal, as
+before, ends the run with code `0`); anything else — the exit code of `emerge`.
 
-## Установка (Gentoo, личный оверлей)
+## Installation (Gentoo, personal overlay)
 
-Ebuild лежит в `packaging/app-portage/aimerge/` — live-версия (`9999`,
-`distutils-r1` + `git-r3`, один `PYTHON_SINGLE_TARGET` из профиля).
+The ebuild lives in `packaging/app-portage/aimerge/` — a live ebuild (`9999`,
+`distutils-r1` + `git-r3`, one `PYTHON_SINGLE_TARGET` from the profile).
 
-1. Скопировать категорию в личный оверлей:
+1. Copy the category into your personal overlay:
 
    ```
    mkdir -p <overlay>/app-portage
    cp -r packaging/app-portage/aimerge <overlay>/app-portage/
    ```
 
-2. Сгенерировать Manifest (портage маскирует пакеты локального репозитория
-   без него): `ebuild <overlay>/app-portage/aimerge/aimerge-9999.ebuild manifest`
+2. Generate the Manifest (portage masks local-repository packages without it):
+   `ebuild <overlay>/app-portage/aimerge/aimerge-9999.ebuild manifest`
 
-3. Разрешить live-версию (в ebuild нет KEYWORDS). Широкая маска `**`
-   принимает пакет на всех архитектурах — осознанный выбор для live git-r3;
-   для одной архитектуры достаточно явного `~amd64`:
+3. Allow the live ebuild (the ebuild carries no KEYWORDS). The broad `**` mask
+   accepts the package on every architecture — a deliberate choice for a live
+   git-r3 ebuild; for one architecture an explicit `~amd64` is enough:
 
    ```
    echo "app-portage/aimerge **" | sudo tee /etc/portage/package.accept_keywords/aimerge
-   # или только для своей архитектуры: echo "app-portage/aimerge ~amd64" | sudo tee ...
+   # or only for your own architecture: echo "app-portage/aimerge ~amd64" | sudo tee ...
    ```
 
-4. Установить: `sudo emerge -1av app-portage/aimerge`
-   (рантайм-зависимости `sys-apps/portage` и `sys-apps/util-linux` подтянутся
-   автоматически; `sys-fs/btrfs-progs`/`app-portage/genlop` — опциональны).
+4. Install: `sudo emerge -1av app-portage/aimerge`
+   (the runtime dependencies `sys-apps/portage` and `sys-apps/util-linux` are
+   pulled in automatically; `sys-fs/btrfs-progs`, `app-portage/genlop` and `dev-vcs/git`
+   are optional — git is what the git feeds of the changelog digest clone).
 
-   Live-предупреждение: ставится HEAD ветки `master`, а не зафиксированный
-   релиз; Manifest локального репозитория генерируется на вашей машине
-   (`ebuild manifest`). Для воспроизводимости зафиксируйте коммит —
-   `EGIT_COMMIT="<hash>"` в копии ebuild (или патчем оверлея). Известный
-   вопрос packaging: `EGIT_BRANCH="master"` должен совпадать с default-веткой
-   upstream (в этом репозитории — `master`; при переносе на `main` правится
-   ebuild).
+   Live warning: HEAD of the `master` branch is installed, not a pinned release;
+   the local repository's Manifest is generated on your machine
+   (`ebuild manifest`). For reproducibility pin a commit — `EGIT_COMMIT="<hash>"`
+   in a copy of the ebuild (or an overlay patch). Known packaging question:
+   `EGIT_BRANCH="master"` must match the upstream default branch (in this
+   repository — `master`; when moving to `main` the ebuild has to be edited).
 
-После установки:
+After installation:
 
-- конфиг `/etc/portage/aimerge.json` (`chmod 0600`, root) создаётся автоматически
-  при первой установке, если отсутствует (при обновлениях ваш файл не меняется;
-  шаблон — `/usr/share/aimerge/aimerge.json.default`); задайте в нём `"endpoint"`
-  (OpenAI-compatible base URL) и `"model"`; без endpoint каждый LLM-вызов явно
-  падает, passthrough-`emerge` при этом работает;
-- prompt-правила читаются из `/usr/share/aimerge/prompts` (в dev-checkout —
-  `./prompts` от CWD; переопределение — env `AIMERGE_PROMPTS_DIR`).
+- the config `/etc/portage/aimerge.json` (`chmod 0600`, root) is created
+  automatically on the first install if it is missing (updates never touch your
+  file; the template is `/usr/share/aimerge/aimerge.json.default`); set `"endpoint"`
+  (an OpenAI-compatible base URL) and `"model"` in it; without endpoint every LLM
+  call fails explicitly, while passthrough `emerge` keeps working;
+- prompt rules are read from `/usr/share/aimerge/prompts` (in a dev checkout —
+  `./prompts` relative to CWD; override — the env `AIMERGE_PROMPTS_DIR`).
 
-## Запуск
+## Running it
 
 ```
-aimerge <любые флаги emerge>
-aimerge --version     # версия aimerge рядом с версией Portage
+aimerge <any emerge flags>
+aimerge --version     # the aimerge version next to the Portage version
 ```
 
-## Собственные флаги
+## Own flags
 
-Все прочие аргументы передаются `emerge` дословно.
+Every other argument is passed to `emerge` verbatim. The complete reference — meta flags,
+intercepted and injected emerge flags, parsing rules, exit codes and environment variables —
+is in "Command-line reference" at the end of this file.
 
-| Флаг | Действие |
+| Flag | Action |
 | --- | --- |
-| `--noninteractive` | без вопросов в TTY; автономные действия — только когда весь набор пакетов относится к уровню `rest`, остальное fail-closed (лог + ненулевой выход) |
-| `--i-understand-what-i-am-doing-and-take-full-responsibility-for-consequences` | полная автономия, включая исполнение отката; короткий псевдоним — `--i-understand-the-risks` (тот же режим, идемпотентно с длинной формой) |
-| `--changelog` | дайджест новостей/GLESA/GitHub/git вместо сборки |
-| `--rollback` | режим восстановления: список точек, выбор, откат после подтверждения; emerge не запускается (в неинтерактиве нужен флаг ответственности) |
+| `--noninteractive` | no questions in a TTY; autonomous actions only when the whole package set belongs to the `rest` tier, everything else fails closed (log + non-zero exit) |
+| `--i-understand-what-i-am-doing-and-take-full-responsibility-for-consequences` | full autonomy, including executing the rollback; short alias — `--i-understand-the-risks` (the same mode, idempotent with the long form) |
+| `--changelog` | a digest of news/GLESA/GitHub/git instead of a build |
+| `--rollback` | recovery mode: list the points, choose one, roll back after confirmation; emerge is not started (in noninteractive mode the responsibility flag is required) |
 
-Полностью автоматный прогон (CI, ночной world):
+A fully autonomous run (CI, nightly world):
 
 ```bash
 aimerge --noninteractive --i-understand-the-risks -uDN @world
 ```
 
-## Прогресс прогона и `-v`
+## Run progress and `-v`
 
-По умолчанию прогон не молчит: перед каждым значимым действием aimerge печатает
-в stderr короткую строку `aimerge: ...` — запуск внешней команды с полным argv
-(emerge, emaint, btrfs), обращение к LLM (модель, число сообщений, наличие tools),
-tool-call агента с аргументами (срезанными до ~200 символов), web-запрос с URL,
-правка `package.*`/патча. Строки активности идут только в stderr: stdout остаётся
-побайтовым passthrough emerge, коды выхода не меняются; тривиальные read-only пробы
-(`findmnt`, `/proc`) строк не порождают.
+By default a run does not stay silent: before every meaningful action aimerge prints
+a short `aimerge: ...` line to stderr — starting an external command with the full
+argv (emerge, emaint, btrfs), calling the LLM (model, number of messages, presence of
+tools), the agent's tool-call with its arguments (cut to 200 characters, 160 in the
+consent channel), a web
+request with its URL, an edit to `package.*` or a patch. Activity lines go to stderr, and
+stdout stays emerge's own output — with one exception: in a `-p` or `-a` run the plan-phase
+block is mirrored to stdout as well (see "Output streams"). Exit codes do not change;
+trivial read-only probes (`findmnt`, `/proc`) produce no lines.
 
-`-v`/`--verbose` (флаг emerge, передаётся ему без изменений) дополнительно печатает
-тело каждого запроса к эндпоинту человекочитаемым блоком — не сериализованным
-JSON: первая строка `request:` содержит модель, температуру, число сообщений и
-инструментов и размер тела, далее каждое сообщение — отдельной строкой
-`aimerge:   [№] роль · N символов · превью`, tool-call'ы ассистента — именем с
-аргументами `key=value`, результаты инструментов — парами `key=value`, список
-инструментов — по строке на инструмент с описанием; вложенные и неизвестные поля
-выводятся парами `key=value` с отступом, JSON-синтаксис в дампе не появляется.
-Два капа с явными плашками: `…[capped, N chars total]` на текстовое поле
-(400 символов) и `dump truncated: shown X of Y lines` на блок целиком
-(4000 символов). Длительность вызова печатается, как и раньше, строкой
-`LLM answered in ...`. API-ключ в дампы не попадает (значение маскируется,
-заголовок `Authorization` не дампится). `-v` также включает вывод рассуждений
-модели (агент, сводка дайджеста, news, consent-анализ, сверка config-файлов,
-changelog) и живой показ ответа: при `-v` запрос к эндпоинту отправляется
-потоком (`stream`), фрагменты рассуждений печатаются в stderr по мере прихода
-(блок начинается с `[reasoning] ...`), а основной текст — целыми строками по мере
-генерации, с тем же правилом окраски `QUESTION:`; строка о завершении вызова
-печатается одна и после всего показанного текста, каждый ход модели показан
-ровно один раз (блок `agent proposal:` не дублирует уже показанный текст).
-Если эндпоинт не отдаёт поток (не тот `Content-Type`, обрыв до первого
-показанного символа), aimerge один раз повторяет тот же запрос без стриминга
-— при `-v` с одним предупреждением — и продолжает работу как обычно; обрыв
-потока уже после показа — ошибка без повтора, чтобы текст не задвоился.
-Без `-v` запросы остаются однократными, рассуждения и дампы выключены, вывод —
-как раньше. Внимание: verbose-дампы содержат текст логов и конфигов,
-отправленный в модель, — они печатаются только в stderr и на диск не пишутся.
-В старых конфигах ключ `reasoning_show` игнорируется с предупреждением.
+`-v`/`--verbose` (an emerge flag, passed to it unchanged) additionally prints the
+body of every request to the endpoint as a human-readable block — not serialized
+JSON: the first line `request:` carries the model, the temperature, the number of
+messages and tools and the body size, then each message on its own line as
+`aimerge:   [n] role · N chars · preview`, the assistant's tool-calls as a name with
+`key=value` arguments, tool results as `key=value` pairs, the tool list as one line
+per tool with its description; nested and unknown fields are printed as indented
+`key=value` pairs, and no JSON syntax appears in the dump. Two caps with explicit
+banners: `…[capped, N chars total]` on a text field (400 characters) and
+`dump truncated: shown X of Y lines` on the block as a whole (4000 characters). The
+duration of the call is printed as before, as an `LLM answered in ...` line. The API
+key never reaches the dumps (the value is masked, the `Authorization` header is not
+dumped). `-v` also turns on printing the model's reasoning (the agent, the digest
+summary, news, consent analysis, the comparison of config files, the changelog) and a
+live view of the answer: with `-v` the request to the endpoint is sent as a stream
+(`stream`), reasoning fragments are printed to stderr as they arrive (the block
+starts with `[reasoning] ...`), and the main text is printed whole lines as they are
+generated, under the same `QUESTION:` coloring rule; the line about the call
+finishing is printed once and after all the shown text, and each model turn is shown
+exactly once (the `agent proposal:` block does not duplicate text already shown). If
+the endpoint does not serve a stream (a different `Content-Type`, a break before the
+first shown character), aimerge repeats the same request once without streaming —
+under `-v` with one warning — and keeps working as usual; once an endpoint has refused a
+stream the client stops trying for the rest of the process a break after text has been
+shown is an error without a retry, so that nothing is doubled. Without `-v` requests
+stay single-shot, reasoning and dumps are off, output is as before. Note: verbose
+dumps contain the log and config text that was sent to the model — they are printed
+to stderr only and never written to disk. In old configs the key `reasoning_show` is
+ignored with a warning.
 
-## Перехват `-a/--ask` и `-p/--pretend`
+## Intercepting `-a/--ask` and `-p/--pretend`
 
-- `-p`/`--pretend`: план исполняет `emerge`, вывод печатается дословно,
-  затем aimerge добавляет LLM-обогащение плана: детерминированный дайджест
-  (распределение по уровням риска, оценка genlop) плюс LLM-сводка «что важно» при
-  настроенном `endpoint`; без endpoint или при сбое LLM — только дайджест.
-- `-a`/`--ask`: сначала показывается план (как `-p`), затем обогащение,
-  затем **consent-диалог aimerge** (см. «Диалог согласия»): «merge as-is»
-  (`y`) эквивалентен прежнему `Proceed? [y/N]`-«y», abort/EOF — прежнему «n»
-  (код выхода `0`, merge не запускается). Слияние после подтверждения
-  запускается без `-a`/`-p`. В комбинации `-a -p` (любой порядок,
-  включая кластер `-ap`) `--pretend` доминирует: показывается только план,
-  вопрос не задаётся, merge не запускается никогда. Без TTY на stdin
-  (pipe/скрипт) диалог вырождается в прежний короткий `Proceed? [y/N]`.
-- `--noninteractive -a`: вопроса нет; перед merge действует гейт автономности
-  (см. «Гейт автономности»), решение логируется в журнал аудита гейта.
+- `-p`/`--pretend`: the plan is executed by `emerge`, its output is printed verbatim,
+  then aimerge adds LLM enrichment of the plan: a deterministic digest
+  (the distribution over risk tiers, a genlop estimate) plus an LLM summary of "what
+  matters" when an `endpoint` is configured; without endpoint or on an LLM failure —
+  the digest only.
+- `-a`/`--ask`: first the plan is shown (as `-p`), then the enrichment, then the
+  **aimerge consent dialog** (see "Consent dialog"): "merge as-is"
+  (`y`) is equivalent to the old `Proceed? [y/N]`-"y", abort/EOF — to the old "n"
+  (exit code `0`, no merge started). The merge after confirmation is started without
+  `-a`/`-p`. In the combination `-a -p` (any order, including the cluster `-ap`)
+  `--pretend` dominates: only the plan is shown, no question is asked, a merge is
+  never started. Without a TTY on stdin (pipe/script) the dialog degenerates into the
+  old short `Proceed? [y/N]`.
+- `--noninteractive -a`: there is no question; before the merge the autonomy gate
+  applies (see "The autonomy gate"), the decision is logged to the gate's audit log.
 
-## Диалог согласия
+## Consent dialog
 
-Интерактивный мутационный запуск (обычный и `-a`) задаёт **один** вопрос
-согласия перед любой мутацией — он заменил и молчаливое создание точки
-восстановления в обычном запуске (BREAKING), и бинарный `Proceed?` в `-a`:
+An interactive mutating run (the normal one and `-a`) asks **one** consent question
+before any mutation — it replaced both the silent creation of a restore point in a
+normal run (BREAKING) and the binary `Proceed?` of `-a`:
 
-- до ответа не создано ничего: сначала печатается контракт точки восстановления
-  (вид, путь, исключения `/home/` и т.п., честный текст отката для снапшота vs
-  архива, автоудаление после успеха), затем нумерованный список;
-- каждый пункт — исполняемый whitelist-сценарий: для чистого плана это только
-  merge, для деградированного — починки из находок плана (`package.accept_keywords`,
-  etc-update, `emaint --fix world`, `emerge --deselect` — снимает одну запись world-файла мирового члена) плюс
-  «merge как есть» с числом нерешённых находок; в формулировке каждого варианта —
-  механический текст отмены (копия world, `emerge --noreplace`, удаление строк
-  с аудит-маркером `# aimerge:`); неисполнимый совет печатается строкой вне
-  списка, модель не сочиняет команд;
-- номер выбирает сценарий (матрица автономности + аудит как в гейте), `y` —
-  merge, `q`/`n`/пусто/EOF/ctrl-c — abort без единого изменения (обычный
-  запуск: код `130` и подсказка `--resume`; `-a`: прежний `0`);
-- свободный текст уходит модели на разбор последствий (нужен `endpoint`;
-  без него — заметка «LLM-разбор недоступен» и меню заново), после применённой
-  починки план перечитывается и меню пересобирается; раунды не ограничены —
-  диалог заканзует только оператор;
-- порядок: consent → создание точки → merge; при abort точка не создаётся.
+- nothing exists before the answer: first the restore-point contract is printed (the
+  kind, the path, the exclusions `/home/` and the like, the honest rollback text for a
+  snapshot vs an archive, auto-deletion after success), then a numbered list;
+- every entry is an executable whitelist scenario: for a clean plan that is only the
+  merge, for a degraded plan — repairs from the plan's findings
+  (`package.accept_keywords`, etc-update, `emaint --fix world`, `emerge --deselect` —
+  removes one world-file entry of a world member) plus "merge as is" with the number
+  of unresolved findings; each option's wording carries the mechanical undo text (a
+  copy of world, `emerge --noreplace`, deleting lines with the audit marker
+  `# aimerge:`); an inexecutable piece of advice is printed as a line outside the
+  list, the model does not make up commands;
+- the menu shows at most 6 options: the merge entry is never cut, so on a heavily degraded
+  plan the least specific repairs fall off the list first;
+- a number selects a scenario (the autonomy matrix + audit, as in the gate), `y` —
+  the merge, `q`/`n`/empty/EOF/ctrl-c — abort without a single change (normal run:
+  code `130` and a `--resume` hint; `-a`: the old `0`);
+- free text goes to the model to be parsed for consequences (an `endpoint` is
+  required; without it — the note "LLM analysis unavailable" and the menu again),
+  after an applied repair the plan is re-read and the menu rebuilt; rounds are
+  unlimited — only the operator ends the dialog;
+- order: consent → creating the point → the merge; on abort no point is created.
 
-## Уровни риска (risk-tiers)
+## Risk tiers
 
-Каждый пакет очереди относится к одному из пяти уровней; уровень имеет каноническое
-имя — им aimerge называет уровень в разговоре с оператором и в вопросах модели:
+Every package in the queue belongs to one of five tiers; a tier has a canonical
+name — it is the name aimerge uses for the tier when talking to the operator and when
+asking the model:
 
-| номер | имя | по-русски | что ломается |
+| number | name | Russian label | what breaks |
 |---|---|---|---|
-| 1 | `boot` | загрузочный | система не поднимается |
-| 2 | `shell` | вход в shell | логин в shell невозможен |
-| 3 | `network` | сеть и ssh | сеть и вход по ssh недоступны |
-| 4 | `display` | графический вход | X/Wayland-сессия не стартует |
-| 5 | `rest` | остальное | только само приложение |
+| 1 | `boot` | "загрузочный" | the system does not come up |
+| 2 | `shell` | "вход в shell" | shell login is impossible |
+| 3 | `network` | "сеть и ssh" | the network and ssh login are unavailable |
+| 4 | `display` | "графический вход" | the X/Wayland session does not start |
+| 5 | `rest` | "остальное" | only the application itself |
 
-Словарь один — `aimerge.tiers`: он же даёт подписи консоли, он же подставляется в
-тексты правил агента (`prompts/rules/*.md` держат токен `{{tier_vocabulary}}`) и в
-промпт классификации, где к имени приписан порядковый номер, потому что ответ модели —
-число. Строгий смысл имён — в спеке `risk-tiers`; ввод оператора понимает и имя, и
-номер (`rest`, «сетевой», «тир 1»), а градиент цвета строк привязан к уровню, а не к
-подписи.
-Пороги в правилах (`уровень ≤ 4` для точки восстановления, `rest` для автономности)
-определяются номером уровня: номер остаётся машинным контрактом (кэш тиров, `run.plan`,
-журнал аудита), наружу aimerge печатает только имена. Уровень набора пакетов —
-очереди или действия починки — самый строгий номер в нём: очередь `boot` и `rest` есть
-`boot`-очередь, а набор без вычисленных уровней не считается `rest`.
+The vocabulary lives in one place — `aimerge.tiers`: it also provides the console
+labels, it is substituted into the agent's rule texts (`prompts/rules/*.md` hold the
+token `{{tier_vocabulary}}`) and into the classification prompt, where the name
+carries its ordinal number, because the model's answer is a number. The strict meaning
+of the names is in the `risk-tiers` spec; operator input understands both the name and
+the number (`rest`, "сетевой", "тир 1"), and the color gradient of lines is tied to
+the tier, not to the label. Thresholds in the rules (`tier ≤ 4` for a restore point,
+`rest` for autonomy) are defined by the tier number: the number stays the machine
+contract (the tier cache, `run.plan`, the audit log), outward aimerge prints only
+names. The tier of a package set — a queue or a repair action — is the strictest
+number in it: a queue with `boot` and `rest` is a `boot` queue, and a set without
+computed tiers does not count as `rest`.
 
-Уровень считается так: сперва детерминированные подсказки (`DEFAULT_HINTS` — 18 пакетов,
-где уровень не вызывает сомнений: загрузчик и дерево ядра, `sys-libs/glibc`/`pam`/`shadow`,
-`app-shells/bash` и coreutils, `sys-apps/systemd`/`openrc`, `net-misc/openssh`,
-`x11-base/xorg-server`), иначе — модель на детерминированных доказательствах хоста:
-обратные зависимости по установленным пакетам
-(`vdb`), эффективное состояние флагов пакета (`setcpv` + `USE`) и пересечения зависимых с
-`@system`/`@world` и с уже известными уровнями. Модели всегда доступен весь спектр — пять
-уровней с границами, без «кандидатов» и без подсказки о том, для чего её запросили.
-Доказательства собираются на этапе плана и в дайджест не попадают: он считает метры по
-выводу `emerge`. Ответ кэшируется в `/var/lib/aimerge/tiers.json` — по атому пакета,
-подписанному состоянию его флагов (правка флага из `package.use` пересчитывает пакет,
-флаг вне его набора — нет) и членству в `@system`; запись атомарна. Прежние записи без
-состояния флагов не выброшены: они живут в секции `prior` и попадают в новый запрос как
-«ранее считалось: N».
+A tier is computed like this: first the deterministic hints (`DEFAULT_HINTS` — 18
+packages where the tier is beyond doubt: the bootloader and the kernel tree,
+`sys-libs/glibc`/`pam`/`shadow`, `app-shells/bash` and coreutils,
+`sys-apps/systemd`/`openrc`, `net-misc/openssh`, `x11-base/xorg-server`), otherwise —
+the model, on deterministic evidence about the host: reverse dependencies among the
+installed packages (`vdb`), the package's effective flag state (`setcpv` + `USE`) and
+the intersections of the dependents with `@system`/`@world` and with already known
+tiers. The full spectrum is always available to the model — five tiers with their
+boundaries, no "candidates" and no hint about what its request was for. Evidence is
+collected at the plan stage and does not get into the digest: the digest computes its
+metrics from the `emerge` output. The answer is cached in
+`/var/lib/aimerge/tiers.json` — per package atom, keyed by the signed state of its
+flags (editing a flag in `package.use` recomputes the package, a flag outside its set
+— does not) and by membership in `@system`; the write is atomic. Older records without
+flag state are not dropped: they live in the `prior` section and enter a new request
+as "previously classified as: N".
 
-## Как уровень находится (порядок)
+## How a tier is found (order)
 
-1. **Объявлено оператором** (`declared`) — каталог `/etc/portage/aimerge/tiers/<tier>/`,
-   аналог `package.mask`: подкаталог назван именем уровня (или его номером), внутри
-   лежат файлы с любыми именами, по одному пакете на строку. Объявленный пакет не
-   исследуется вовсе — ни снимка хоста, ни обращения к модели; кэш при этом не
-   трогается, и после снятия строки прежний исследованный уровень снова действителен.
-   Формы строки: `категория/имя` (все версии) и `=категория/имя-версия` (одна
-   версия); пустые строки и `#` свободны. Всё остальное — слоты, use-зависимости,
-   блоки, `@set`, опечатка в имени уровня, пакет сразу в двух уровнях — не угадывается,
-   а печатается предупреждением с путём (для строки — с номером); пакет в двух уровнях
-   берётся в самом строгом. Для aimerge этот каталог **только читаемый**: ни один
-   прогон в него не пишет. Каталог переопределяется `tiers_dir` и `AIMERGE_TIERS_DIR`.
-2. **Детерминированная подсказка** (`hint`) — `DEFAULT_HINTS`, где уровень не вызывает
-   сомнений.
-3. **Кэш** (`cache`) — измеренный ранее уровень этого пакета при текущем состоянии
-   флагов и членстве в `@system`.
-4. **Прослойка** (`heuristic`) — правило листа: у пакета нет установленных обратных
-   зависимых, его нет в `@system`, и в его установленных файлах нет служебных следов
-   (`/etc/init.d`, `/etc/conf.d`, unit-файлы, `sysusers.d`, `tmpfiles.d`, `pam.d`,
-   прошивки, модули ядра, `xorg`-модули, `dri`, файлы загрузчика) и нет следов
-   графического входа (`xsessions`, `wayland-sessions`, `xgreeters`, `lightdm`) —
-   иначе это уже не `rest`, а `display`. Исход правила —
-   строго `rest`: оно умеет только ослаблять, и молчит при любом непрочитанном признаке
-   (нет portage, непрочитанный `CONTENTS`, пакет ещё не установлен). На реальном плане
-   это 40 % пакетов при нуле ложных на 19 известных уровнях.
-5. **Модель** (`llm`) — на доказательствах хоста, см. выше.
-6. **Консервативное значение** (`fallback`) — `boot`, когда модели нет или разбор не
-   успел; в кэш не пишется, чтобы следующий прогон разобрал пакет заново.
+1. **Declared by the operator** (`declared`) — the directory
+   `/etc/portage/aimerge/tiers/<tier>/`, an analogue of `package.mask`: a subdirectory
+   named after the tier (or its number), inside it files with any names, one package
+   per line. A declared package is not researched at all — no host snapshot, no call
+   to the model; the cache is not touched either, and after the line is removed the
+   previously researched tier is valid again.
+   Line forms: `category/name` (all versions) and `=category/name-version` (one
+   version); empty lines and `#` are free. Everything else — slots, use-dependencies,
+   blocks, `@set`, a typo in a tier name, a package in two tiers at once — is not
+   guessed, it is printed as a warning with the path (for a line — with the line
+   number); a package in two tiers is taken at the strictest one. For aimerge this
+   directory is **read-only**: no run ever writes into it. The directory is overridden
+   by `tiers_dir` and `AIMERGE_TIERS_DIR`.
+2. **Deterministic hint** (`hint`) — `DEFAULT_HINTS`, where the tier is beyond doubt.
+3. **Cache** (`cache`) — a tier measured earlier for this package under the current
+   flag state and `@system` membership.
+4. **Heuristic** (`heuristic`) — the leaf rule: the package has no installed reverse
+   dependents, it is not in `@system`, and its installed files carry no service traces
+   (`/etc/init.d`, `/etc/conf.d`, unit files, `sysusers.d`, `tmpfiles.d`, `pam.d`,
+   firmware, kernel modules, `xorg` modules, `dri`, bootloader files) and no
+   graphical-login traces (`xsessions`, `wayland-sessions`, `xgreeters`, `lightdm`) —
+   otherwise this is no longer `rest` but `display`. The rule's source is strictly
+   `rest`: it can only weaken, and it stays silent on any unread signal (no portage, an
+   unreadable `CONTENTS`, the package is not installed yet). On a real plan this is
+   40 % of packages at zero false positives over 19 known tiers.
+5. **The model** (`llm`) — on host evidence, see above.
+6. **Conservative default** (`fallback`) — `boot`, when the model is missing or the
+   analysis did not finish in time; not written to the cache, so the next run analyses
+   the package again.
 
-Кто ответил, видно: дайджест плана печатает строку `levels by source: ...`, а отчёт
-прогона хранит те же счётчики. `declared` и `operator` в кэш не пишутся — это слово
-оператора, а не измерение.
+Who answered is visible: the plan digest prints the `levels by source: ...` line whenever
+more than one source took part, and the run report keeps the same counters. `declared` and `operator` are not written to
+the cache — that is a person's word, not a measurement.
 
-## Обоснования уровней — файл прогона
+## Tier justifications — the run file
 
-Ответ классификации не рассыпается по прогону: по завершении цикла уровни складываются
-в один документ — `/var/lib/aimerge/runs/<run_id>/tier-answers.json`. Строка на пакет:
+The classification answer does not scatter over the run: when the cycle finishes the
+tiers are folded into one document —
+`/var/lib/aimerge/runs/<run_id>/tier-answers.json`. One line per package:
 
 ```json
 {"cpv": "dev-libs/glib-2.84.0", "cp": "dev-libs/glib", "tier": 3, "tier_name": "network",
@@ -255,220 +271,257 @@ changelog) и живой показ ответа: при `-v` запрос к э
  "why": {"dependents": 165, "in_system": ["sys-apps/systemd"], "enabled_flags": 12}}
 ```
 
-`reason` — текст того, кто отвечал: обоснование модели там, где отвечала модель
-(включая попадание в кэш прежнего прогона — запись кэша помнит и `reason`, и
-разобранный `answer`, и то, кем он был получен: `obtained`), и детерминированное
-обоснование там, где модели не было. Поэтому у `hint`, `declared`, `heuristic`,
-`operator` и `fallback` строка помечена `"deterministic": true` и поля `answer` не
-содержит: прослойка и консервативное значение не притворяются мнением модели, и в
-ответе на «почему у пакета такой уровень» способ получения назван прямо.
+`reason` — the text of whoever answered: the model's justification where the model
+answered (including a cache hit from an earlier run — the cache record keeps both the
+`reason` and the parsed `answer`, and who obtained it: `obtained`), and a
+deterministic justification where there was no model. That is why for `hint`,
+`declared`, `heuristic`, `operator` and `fallback` the line is marked
+`"deterministic": true` and contains no `answer` field: the heuristic and the
+conservative default do not pretend to be the model's opinion, and in the answer to
+"why does this package have this tier" the way it was obtained is named directly.
 
-Сортировка — от строгого уровня к `rest`, а в общий контекст документ подаётся с
-бюджетом: при нехватке места отсекаются целые пакеты со стороны `rest`, строки
-`"truncated": true` и `"dropped": N` плюс плашка `[capped; полный текст: …]` с путём к
-полному файлу. Ничего не выбирается «первые несколько пакетов»: строгого усечение не
-касается.
+Sorting — from the strictest tier toward `rest`, and the document is handed to the
+general context with a budget: when space runs short, whole packages are dropped from
+the `rest` side, the keys `"truncated": true` and `"dropped": N` plus the banner
+`[capped; full text: <path>]` pointing at the full file. Nothing is chosen as "the first
+few packages": the strict side is never truncated.
 
-Где документ читается: советчик согласия отвечает на «почему `app-editors/vim` у тебя
-`rest`» из этого файла, а не пересказом счётчика; разбор сбоя после мержа получает путь
-и короткий срез уровней строже `rest`; пост-запусковый дайджест и changelog называют
-путь, не перечатывая содержимое. Классификация при этом остаётся изолированной: запрос
-классификатора, рассуждения модели и её сырой ответ не попадают ни в агрегат, ни в
-историю consent-диалога, ни в tool-цикл агента — `-v` печатает их только в stderr.
+Where the document is read: the consent advisor answers "why is `app-editors/vim`
+`rest` on your host" from this file instead of paraphrasing a counter; the post-merge
+failure analysis gets the path and a short slice of tiers stricter than `rest`; the
+post-run digest and the changelog name the path without rewriting the content.
+Classification itself stays isolated: the classifier's request, the model's reasoning
+and its raw answer get into neither the aggregate, nor the consent-dialog history, nor
+the agent's tool cycle — `-v` prints them to stderr only.
 
-Отсутствие файла — нормальное состояние, а не повреждённый прогон: без эндпоинта и без
-очереди классификации не о чём и писать, а прогоны, записанные до появления файла,
-читаются как читались (поле в состоянии прогона опционально).
+A missing file is a normal state, not a broken run: without an endpoint and without a
+queue there is nothing to reason about and nothing to write, and runs recorded before
+the file existed are read as they always were (the field in the run state is
+optional).
 
-## Потолок разбора и вопрос оператору
+## The classification cap and the operator question
 
-Один план не может тратить модель бесконечно: `tier_max_calls` (90) и
-`tier_max_seconds` (600) ограничивают обращения к классификатору, ноль отменяет
-границу. Смета до первого обращения говорит, что уже закрыто без модели (`closed
-before the model: 1 declared, 2 hint, 1 cache`) и что останется за потолком. На
-границе в stderr печатается предварительный итог — имена уровней, сколько разобрать
-успели, сколько осталось и сколько стоит следующий отрезок, — и в интерактивном
-прогоне ему задаётся один вопрос: продолжить или довольно.
+One plan cannot spend the model without bound: `tier_max_calls` (90) and
+`tier_max_seconds` (600) limit calls to the classifier, zero removes the bound. The
+estimate before the first call says what is already closed without the model
+(`closed before the model: 1 declared, 2 hint, 1 cache`) and what will be left beyond
+the cap. At the boundary stderr prints a preliminary summary — the tier names, how
+many were analysed in time, how many are left and what the next stretch costs — and in
+an interactive run it is asked one question: continue or stop.
 
-- «продолжить» сдвигает границу ещё на один отрезок, вопрос повторится позже;
-- EOF и ctrl-c означают «довольно»; в `--noninteractive` и в `--pretend` вопросов нет,
-  неразобранное получает `fallback` — и план из-за этого не становится `rest`-планом:
-  гейт автономности по-прежнему отказывает;
-- свободный текст понимается как уровень (`rest`, «остальное rest», `boot`, «тир 3») —
-  и тогда уровень со способом `operator` получают названные в реплике пакеты, а если
-  пакет не назван — весь ещё не разобранный остаток. Работает до конца прогона и в
-  кэш не пишется; вместе с ним печатаются готовая строка объявления и путь файла,
-  куда её вписать, чтобы намерение пережило прогон. Реплика без уровня или с двумя
-  разными не назначает ничего — вопрос повторяется с подсказкой формы ответа.
+- "continue" moves the boundary by one more stretch, the question will come again
+  later;
+- EOF and ctrl-c mean "stop"; in `--noninteractive` and in `--pretend` there are no
+  questions, what was not analysed gets `fallback` — and the plan does not become a
+  `rest` plan because of it: the autonomy gate still refuses;
+- free text is understood as a tier (`rest`, "остальное rest", `boot`, "тир 3`) — and
+  then the packages named in the reply get that tier with the source `operator`, and
+  if no package is named — the whole still-unanalysed remainder. It works until the end
+  of the run and is not written to the cache; with it the ready-made declaration line
+  and the path of the file to write it into are printed, so the intent outlives the
+  run. A reply without a tier or with two different tiers assigns nothing — the
+  question is repeated with a hint about the shape of the answer; after five unreadable
+replies in a row the question is dropped and what is left stays at the conservative level.
 
-Недоисследованный план не притворяется разобранным: дайджест печатает
-`N pkg(s) were not researched and sit at the conservative level`, а doctor-отчёт
-называет поимённо только разобранные пакеты критичного уровня — остальные
-сворачиваются в одну строку с их числом, потому что conservative уровень означает
-«никто не смотрел», а не «это опасно».
+An under-researched plan does not pretend to be analysed: the digest prints
+`N pkg(s) were not researched and sit at the conservative level`, and the doctor report
+names by name only the analysed packages of a critical tier — the rest are collapsed
+into one line with their count, because a conservative tier means "nobody looked", not
+"this is dangerous".
 
-`tier_concurrency` (по умолчанию 1) запускает несколько обращений одновременно. На
-живом эндпоинте это ничего не даёт (wall 7.6 с против 7.3 с), поэтому настройка
-существует для эндпоинтов, которые действительно параллельны; обход при этом обязан не
-влиявать на результат: маршруты считаются до первого обращения, запись в кэш
-сериализована, а батч-ответы моделью (один объект на несколько пакетов) отвергаются
-целиком — измеренный батч стоил двух расхождений уровня в опасную сторону.
+`tier_concurrency` (1 by default) runs several calls at once. On a live endpoint this
+gives nothing (wall 7.6 s against 7.3 s), so the setting exists for endpoints that
+really are parallel; the traversal must also not affect the result: routes are computed
+before the first call, writes to the cache are serialized, and batch answers from the
+model (one object for several packages) are rejected outright — a measured batch cost
+two tier disagreements in the dangerous direction.
 
-## Гейт автономности
+## The autonomy gate
 
-Перед каждым реальным (не pretend) merge — после consent-диалога или,
-в безвопросных запусках, самостоятельно — матрица автономности выносит вердикт
-по уровню плана, и вердикт печатается с обоснованием
-(`autonomy gate: ...` в stderr):
+Before every real (not pretend) merge — after the consent dialog or, in question-less
+runs, on its own — the autonomy matrix issues a verdict on the plan's tier, and the
+verdict is printed with a justification (`autonomy gate: ...` on stderr):
 
-- уровень набора пакетов — самый строгий уровень в нём (`boot` строже `rest`, так что
-  очередь из `boot` и `rest` — это `boot`-очередь); набор без вычисленных уровней —
-  «неизвестен» и не приравнивается к `rest`;
-- `rest` — продолжение даже в `--noninteractive`;
-- `boot`/`shell`/`network`/`display` в `--noninteractive` — отказ до начала мутаций,
-  код выхода `7`, уже созданная точка восстановления вычищается. Сюда попадает и
-  смешанная очередь: безвопросное обновление мира с незагружаемым пакетом в списке
-  отказывает, для безвопросного прогона нужен флаг полной ответственности;
-- флаг полной ответственности — продолжение на любом уровне с обоснованием;
-- вердикты AUTO/DENY пишутся в журнал аудита гейта (`/var/log/aimerge/decisions.log`);
-  если строка не записалась, в `--noninteractive` это отказ (fail-closed),
-  в интерактиве — предупреждение;
-- тиры не вычислились (нет плана) в `--noninteractive` — отказ.
+- the tier of a package set is the strictest tier in it (`boot` is stricter than
+  `rest`, so a queue of `boot` and `rest` is a `boot` queue); a set without computed
+  tiers is "unknown" and is not equated with `rest`;
+- `rest` — continue even in `--noninteractive`;
+- `boot`/`shell`/`network`/`display` in `--noninteractive` — refusal before any
+  mutation starts, exit code `7`, an already created restore point is cleaned up. A
+  mixed queue lands here too: a question-less world update with an uninstallable
+  package in the list is refused; a question-less run needs the full-responsibility
+  flag;
+- the full-responsibility flag — continue at any tier with a justification;
+- the verdicts AUTO/DENY are written to the gate's audit log
+  (`/var/log/aimerge/decisions.log`); if the line could not be written, in
+  `--noninteractive` that is a refusal (fail-closed), interactively — a warning;
+- tiers were not computed (no plan) in `--noninteractive` — refusal.
 
-## Петля починки после сбоя
+## The repair loop after a failure
 
-При сбое emerge (резолв план-фазы или merge, в любом режиме) печатается proposal
-агента, и включается петля «применение → повтор»: через гейт согласия предлагаются
-исполняемые варианты — строгий белый список, который aimerge строит детерминированно
-из класса инцидента (повтор без изменений; повтор с окружением, напр. `ACCEPT_KEYWORDS`;
-дописывание строк в `package.unmask`/`package.accept_keywords`; копия пакета в свой
-оверлей; команды из закрытого реестра — см. «Команды белого списка»). Текст модели —
-только совет оператору: команда из вывода LLM не исполняется никогда.
+When emerge fails (a plan-phase resolve or a merge, in any mode) the agent's proposal
+is printed, and the loop "apply → retry" starts: through the consent gate executable
+options are offered — a strict whitelist that aimerge builds deterministically from the
+incident class (retry unchanged; retry with an environment, e.g. `ACCEPT_KEYWORDS`;
+appending lines to `package.unmask`/`package.accept_keywords`; copying a package into
+your own overlay; commands from a closed registry — see "Whitelisted commands"). The
+model's text is advice to the operator only: a command from LLM output is never
+executed.
 
-- Интерактив: пронумерованные варианты, выбранный применяется и исходный сбойный
-  вызов emerge повторяется; `[q]`/отказ — система не тронута, предложение осталось
-  в выводе, код выхода — код сбоя emerge (как в консультационном режиме).
-- Неинтерактив: решает только матрица автономности — вариант уровня `rest` применяется
-  без вопроса с напечатанным обоснованием (`autonomy matrix: ...`), на уровнях
-  `boot`…`display` без флага ответственности — отказ (прежнее консультационное поведение).
-- Каждое решение гейта согласия пишется в `/var/log/aimerge/decisions.log`;
-  если строка аудита не записалась — fail-closed, ничего не применяется.
-- Циклов «применение → повтор» не больше 2 на прогон: после второго неудачного
-  повтора — финальный отчёт и код последнего сбоя emerge. Применённые циклы
-  сохраняются в отчёте прогона (`repair`), точка восстановления до merge живёт
-  до успеха — любой применённый вариант снимается каналом отката.
-- Без настроенного агента (нет endpoint) петля не включается вовсе: вывод и коды
-  не отличаются от консультационного режима.
-- Фикс, подтверждённый успешным повтором emerge, записывается в журнал решений
-  (см. «Журнал решений»).
+- Interactive: numbered options, the chosen one is applied and the original failing
+  emerge call is retried; `[q]`/refusal — the system untouched, the proposal stayed in
+  the output, the exit code is emerge's failure code (as in advisory mode); more than six
+  unreadable rounds in a row are read as "the operator is absent" and end the loop the
+  same way.
+- Noninteractive: only the autonomy matrix decides — a `rest`-tier option is applied
+  without a question with a printed justification (`autonomy matrix: ...`), at tiers
+  `boot`…`display` without the responsibility flag — refusal (the old advisory
+  behavior).
+- Every consent-gate decision is written to `/var/log/aimerge/decisions.log`. In
+  `--noninteractive` an unwritable log is fail-closed and nothing is applied; in an
+  interactive run it is a warning only, and the chosen scenario is applied even when the
+  log cannot be written.
+- There are at most 2 "apply → retry" cycles per run: after the second unsuccessful
+  retry — a final report and the code of the last emerge failure. Applied cycles are
+  saved in the run report (`repair`), the restore point before the merge lives until
+  success — any applied option is undone through the rollback channel.
+- Without a configured agent (no endpoint) the loop does not start at all: output and
+  codes do not differ from advisory mode.
+- A fix confirmed by a successful emerge retry is written to the decision journal
+  (see "Decision journal").
 
-## Команды белого списка
+## Whitelisted commands
 
-Третий род исполняемых действий (наряду с правками `package.*` и копиями оверлея) —
-замкнутый реестр команд с фиксированными argv-шаблонами (`whitelist.py`); модель и
-находки могут лишь заполнить валидированные слоты, свободная команда/argv не
-исполняется никогда. Эмитированные действия исполняют настоящие бинарники через
-subprocess — aimerge ничего не переизобретает:
+A third kind of executable action (alongside `package.*` edits and overlay copies) is
+the closed command registry with fixed argv templates (`whitelist.py`); the model and
+the findings may only fill validated slots, a free-form command/argv is never executed.
+The emitted actions run real binaries through subprocess — aimerge does not reinvent
+anything:
 
-- `emaint --check world` — read-only; доступен агенту как инструмент песочницы
-  `check_world` (в allowlist read-only команд emaint не добавлен — `--fix` мутирует);
-- `emaint --fix world` — перед модификацией создаётся копия
-  `/var/lib/portage/world.aimerge.<run-id>.bak` (один раз на прогон, не
-  перезаписывается); путь копии и текст отмены попадают в строку аудита;
-- `emerge --deselect <запись>` — слот = дословная строка world-файла, а не CPV
-  находки (версия кандидата превращает команду в `is not a valid package atom`, а
-  `=cat/pkg-ver`/чужой слот портage молча не находит и выходит с кодом 0); валидатор
-  членства ищет эту строку среди строк world точным совпадением (не по `cat/pkg`), а
-  эффект проверяется перечитыванием world-файла: если запись осталась (`no-effect`) —
-  это не починка, вариант не попадает в repairs и не предлагается вновь; отмена —
-  `emerge --noreplace <запись>`.
+- `emaint --check world` — read-only; available to the agent as the sandbox tool
+  `check_world` (read-only emaint commands are not added to the allowlist — `--fix`
+  mutates);
+- `emaint --fix world` — before the modification a copy
+  `/var/lib/portage/world.aimerge.<run-id>.bak` is created (once per run, not
+  overwritten); the copy's path and the undo text go into the audit line;
+- `emerge --deselect <entry>` — the slot = the verbatim world-file line, not the CPV of
+  the finding (a candidate's version turns the command into
+  `is not a valid package atom`, and `=cat/pkg-ver`/a foreign slot portage does not
+  find silently and exits with code 0); the membership validator looks for this line
+  among the world lines by exact match (not by `cat/pkg`), and the effect is checked by
+  re-reading the world file: if the entry stayed (`no-effect`) — this is not a repair,
+  the option does not get into repairs and is not offered again; the undo is
+  `emerge --noreplace <entry>`.
 
-Порядок исполнения: повторная валидация слотов (TOCTOU — параллельный прогон мог
-изменить world: отказ с сообщением `stale`, без единой записи), бэкап, строка
-решения в аудит (`command-execute` с argv, слотами, путём бэкапа и undo-текстом) —
-и только затем subprocess. Без записи аудита — fail-closed. Все три действия
-подчиняются матрице автономности: в неинтерактиве (и без терминала) новые команды
-не выполняются автоматически — остаются советом в отчёте.
+Order of execution: validating the slots again (TOCTOU — a parallel run could have
+changed world: refusal with the message `stale`, without a single write), the backup,
+the decision line in the audit (`command-execute` with argv, slots, the backup path and
+the undo text) — and only then subprocess; a command action without an audit record is
+fail-closed. All three actions obey the autonomy matrix: under `--noninteractive` (and
+without a terminal) a `rest`-tier action — a deselect of a `rest` package, a `rest`-tier
+`package.accept_keywords` edit — is executed and audited without a question, while
+anything stricter, and `emaint --fix world` which always counts as `boot`, stays advice in
+the report.
 
-Правка `package.*` выбирает файл по фактической раскладке `/etc/portage`: если
-`package.<kind>` — каталог (штатная раскладка Gentoo — файлы по категориям),
-строка дописывается в `package.<kind>/<category>` по категории атома из строки
-(`=dev-libs/jemalloc-5.4.0-r2 ~amd64` → `package.accept_keywords/dev-libs`); если
-это файл или отсутствует — дописывается в `package.<kind>`. Раскладка хоста
-никогда не переписывается: каталог не заменяется файлом и наоборот. Имя файла
-берётся не из имени вида, а из того, что читает portage: правка принятия
-лицензий (`accept_license`) пишется в `package.license`, а не в
-`package.accept_license`, который portage не открывает. Если
-категория из строки не выводится (wildcard `*/*`, set-атом `@world`), строка идёт
-в зарезервированный файл `package.<kind>/aimerge` того же каталога. Недоступная
-цель (на пути не обычный файл, нет прав) — напечатанный отказ
-`package-edit refused: cannot write <путь>: <причина>`, а не исключение: в
-неинтерактиве такой цикл засчитывается в лимит починок, в интерактиве меню
-показывается заново (выход — `q`).
+Budgets the tool loop runs under: at most 8 tool rounds and 14 tool calls per analysis, a
+tool result is cut to 4000 characters, and the "narrow the analysis" answer to a limit
+question divides those windows and the result caps by four. The sandbox reads only
+`/var/tmp/portage`, `/var/log/portage` and `/var/lib/portage` (plus the run's artifact
+directory while a plan is analysed), executes a closed list of read-only binaries (`rg`,
+`portageq`, `genlop`, `journalctl`, `emaint`, `btrfs`, …), passes only whitelisted
+environment overrides and emerge flags, reads at most 128 KB per file or page over https
+with a 30 s timeout, gives a whitelisted command 600 s and `emaint --check world` 120 s.
 
-Undo для правок `package.*`: добавленные строки несут аудит-маркер
-`# aimerge: <дата> <run-id> <причина>`, функция `remove_by_run` удаляет строки
-прогона идемпотентно, обходя `package.*` рекурсивно — файлы внутри каталогов
-включительно, — и никогда не удаляет сами файлы; обзор строк (`get_package_edit_lines`)
-видит те же файлы. Текст отмены из таблицы печатается в consent-формулировке
-каждого варианта и называет фактический файл правки
-(`package.accept_keywords/dev-libs` на каталожной раскладке) — тот же путь, что и
-в анонсе активности при записи. Находка `needs updating` из план-фазы — исполняемый
-вариант per-file etc-update по согласию оператора, независимо от
-`etc_update_after_build` (флаг по-прежнему управляет только пост-сборочным каналом).
+A `package.*` edit picks the file by the actual layout of `/etc/portage`: if
+`package.<kind>` is a directory (the standard Gentoo layout — files per category), the
+line is appended to `package.<kind>/<category>` by the category of the atom in the line
+(`=dev-libs/jemalloc-5.4.0-r2 ~amd64` → `package.accept_keywords/dev-libs`); if it is a
+file or is missing — the line is appended to `package.<kind>`. The host's layout is
+never rewritten: a directory is not replaced by a file or the other way round. The file
+name comes not from the kind's name but from what portage reads: a license-acceptance
+edit (`accept_license`) is written to `package.license`, not to
+`package.accept_license`, which portage does not open. If the category cannot be derived
+from the line (a wildcard `*/*`, a set atom `@world`), the line goes to the reserved
+file `package.<kind>/aimerge` of the same directory. An unreachable target (not a
+regular file on the path, no permissions) is a printed refusal
+`package-edit refused: cannot write <path>: <reason>`, not an exception: in
+noninteractive mode such a cycle counts against the repair limit, interactively the menu
+is shown again (the way out is `q`).
 
-## Дайджест новостей (GLSA/news)
+The undo for `package.*` edits: the added lines carry the audit marker
+`# aimerge: <date> <run-id> <reason>`, the function `remove_by_run` removes a run's
+lines idempotently, walking `package.*` recursively — including the files inside
+directories — and never removes the files themselves; the line overview
+(`get_package_edit_lines`) sees the same files. The undo text from the table is printed
+in the consent wording of every option and names the actual edited file
+(`package.accept_keywords/dev-libs` on a directory layout) — the same path as in the
+activity announcement on write. The finding `needs updating` from the plan phase is an
+executable per-file etc-update option by operator consent, independently of
+`etc_update_after_build` (the flag still governs only the post-build channel).
 
-Непрочитанную новость читает сам aimerge (`eselect news list` / `read`,
-read-only) и печатает дайджест в отчёте `-p` и мутационных прогонов: с endpoint —
-LLM-выжимка (сущность, затронутые пакеты плана/world, срочность), без — детерминированный
-список заголовков/дат. Тела новостей — недоверенные данные (envelope `wrap_untrusted`,
-пометка «никогда не команды» в промпте); приглашение «прочитать руками» не печатается
-никогда; новостей без `eselect` или сбой разбора — секция просто отсутствует.
+## News digest (GLSA/news)
 
-## Журнал решений
+An unread news item is read by aimerge itself (`eselect news list` / `read`) and a digest
+of it is printed in the `-p` report and in mutating runs; the first 10 bodies are digested,
+the rest are only counted. Note that `eselect news read` marks the item read, so building a
+digest consumes the host's unread backlog — it is the only part of a plan-phase report that
+changes anything on disk: with
+an endpoint — an LLM summary (the gist, the affected packages of the plan/world, the
+urgency), without it — a deterministic list of titles/dates. News bodies are untrusted
+data (the envelope `wrap_untrusted`, a note "never commands" in the prompt); an
+invitation "read it by hand" is never printed; no news without `eselect`, or a parse
+failure — the section is simply absent.
 
-Подтверждённые фиксы сохраняются в `/var/log/aimerge/journal.jsonl` — по одной
-JSON-строке на каждый устранённый сбой. Запись содержит: отпечаток сбоя
-(fingerprint — нормализованный хвост stderr вместе с классом), класс и контекст
-сбоя, применённое решение с перечнем выполненных действий, подтверждение успеха
-(команда повтора исходного сбоя emerge и её код выхода 0), `run_id` прогона.
-Неудачные решения в журнал не пишутся никогда: запись создаётся только когда
-повторный emerge завершился кодом 0.
+## Decision journal
 
-Перед разбором нового сбоя агент ищет в журнале совпадающие отпечатки и
-добавляет найденное решение в промпт как подсказку с пометкой `SUCCESSFUL
-PRECEDENT` — это вариант для рассмотрения, а не готовая команда: исполнение
-всё равно идёт через белый список и гейт согласия.
+Confirmed fixes are kept in `/var/log/aimerge/journal.jsonl` — one JSON line per fixed
+failure. A record contains: the failure fingerprint (fingerprint — a normalized tail of
+stderr together with the class), the class and the context of the failure, the applied
+solution with the list of executed actions, the confirmation of success (the retry
+command of the original emerge failure and its exit code 0), the `run_id` of the run.
+Unsuccessful solutions are never written to the journal: a record is created only when
+the repeated emerge finished with code 0.
 
-Журнал не влияет на прогоны: отсутствующий или нечитаемый файл — агент просто
-работает без прецедентов; ошибка записи уже успешного прогона — предупреждение
-`journal write failed` в stderr, код выхода не меняется.
+Before analysing a new failure the agent looks for matching fingerprints in the journal
+and adds the found solution to the prompt as a hint marked
+`SUCCESSFUL PRECEDENT` — it is an option to consider, not a ready command: execution
+still goes through the whitelist and the consent gate.
 
-## Префлайт обычного запуска
+The journal does not affect runs: a missing or unreadable file — the agent simply works
+without precedents; a write error for an already successful run — a warning
+`journal write failed` on stderr, the exit code does not change.
 
-Любой запуск — даже `aimerge app-editors/vim` без флагов — сначала проходит
-план-фазу: `emerge --pretend` (резолв), разметка по уровням риска, дайджест плана и
-doctor-отчёт (на world/масс-апдейтах). Далее интерактивный запуск задаёт
-consent-диалог (см. «Диалог согласия»): точка восстановления (для очередей с
-уровней строже `display` (номер ≤4); при недоступных уровнях — безусловно) создаётся только после согласия. Безвопросные прогоны сохраняют исторический порядок — точка,
-затем гейт автономности перед merge. Подтверждение самого merge при этом
-обычное: штатный `[Yes/No]` самого `emerge`.
-Все служебные строки план-фазы (смета и прогресс риск-тирования, дайджест, doctor, info о
-точке) пишутся в stderr: stdout мутационного прогона остаётся дословным выводом `emerge`.
-Классификация пакетов, которых кэш не знает, — это обращения к модели, и раньше они шли
-молча. Теперь до первого запроса появляется смета (`plan has 686 package(s), 673 without a
-cached risk tier (~2h 9min of model calls at ~12s each, ~2s of host evidence already
-collected)`), а на каждом обращении к модели — строка `tiering 12/673 <cpv>`. Кэш закрыл
-весь план — строк нет; LLM недоступна — смета не обещает того, чего прогон не сделает.
-Побочная плата — двойной резолв (план + merge); устраняется отдельно
+## Preflight of a normal run
+
+Any run — even `aimerge app-editors/vim` without flags — first goes through the plan
+phase: `emerge --pretend` (a resolve), risk-tier classification, the plan digest and the
+doctor report (on world/mass updates). Then an interactive run asks the consent dialog
+(see "Consent dialog"): a restore point (for queues containing anything at `display` or
+stricter, that is tier ≤ 4; unconditionally when tiers are unavailable) is created only
+after consent.
+Question-less runs keep the historical order — the point first, then the autonomy gate
+before the merge. `emerge` never asks for the merge itself: `-a` is stripped before the
+merge command, so the only question is aimerge's consent dialogue.
+Output streams. The plan-phase service lines (the estimate and the progress of
+risk-tiering, the plan digest, the news digest, the triage report) follow the stream the
+plan's own output goes to: stdout in a `-p` or `-a` run, stderr in a run without either
+flag. The doctor report always goes to stderr, and so does every announcement of an
+external command. The consent dialogue echoes the operator's reply to the same stream. Classifying packages the cache does not know
+means calls to the model, and earlier they went silently. Now, before the first
+request, an estimate
+appears (`plan has 686 package(s), 673 without a cached risk tier (~2h 9min of model
+calls at ~12s each, ~2s of host evidence already collected)`), and on every call to the
+model a line `tiering 12/673 <cpv>`. The cache closed the whole plan — no lines; the LLM
+is unavailable — the estimate does not promise what the run will not do.
+The side effect is a double resolve (plan + merge); it is fixed separately
 (`avoid-double-resolve-in-plan`).
 
-## Конфигурация
+## Configuration
 
-`/etc/portage/aimerge.json` — JSON-объект; файл может содержать API-ключ,
-права 0600 (при более широких — предупреждение). Без `endpoint` — явная
-ошибка перед любым обращением к модели.
+`/etc/portage/aimerge.json` is a JSON object; the file may contain an API key,
+permissions 0600 (wider ones produce a warning). Without `endpoint` — an explicit error
+before any call to a model. Every accepted key, its default and the deprecated aliases are
+tabulated in "Configuration reference" at the end of this file.
 
 ```json
 {
@@ -484,203 +537,452 @@ collected)`), а на каждом обращении к модели — стр
 }
 ```
 
-- `endpoint` — OpenAI-совместимый base URL (`/v1/chat/completions`).
-- `model` — имя модели у провайдера.
-- `language` — `auto` (из `LC_ALL`/`LC_MESSAGES`/`LANG`) либо явно: код (`ru`,
-  `en`, `uk`, `de`, `fr`, `es`) или полное название (`russian`, `english`, ...);
-  значение нормализуется к полному имени (`ru`/`ru_RU.UTF-8` → `Russian`),
-  неизвестное используется как есть. Директива языка входит во все LLM-вызовы
-  с пользовательским выводом: разбор инцидента (агент), сводка дайджеста плана,
-  news/GLSA, анализ consent-меню, LLM-сверка config-файлов, changelog-дайджест.
-  В структурных JSON-ответах переводятся только human-поля — JSON-ключи и коды
-  действий остаются англоязычными. В интерактиве на configured-языке приходят и
-  вопросы агента оператору (`ask_operator`: `question`, `label`, `consequences`) —
-  язык зафиксирован прямо в описании инструмента; служебные строки интерфейса
-  (анонсы, строка выбора, ошибки) остаются на английском, а при английском
-  языке промпт и спеки инструментов побайтово идентичны прежним.
-- `agent.web_access` — разрешён ли агенту веб-поиск при диагностике (по умолч. вкл).
-  При etc-конфигуровке документация подтягивается реально: для путей
-  `package.use*/<cat>/<pn>` — страница `packages.gentoo.org`, для прочих файлов —
-  поиск по `wiki.gentoo.org`; недоступная сеть = пустой контекст с предупреждением,
-  решение LLM всё равно выдаётся.
-- `show_digest` — печатать дайджест после успешного мерджа (default true).
-- `etc_update_after_build` — разбирать защищённые конфиг-файлы через LLM (default true).
-- `changelog_digest` — автоматически строить changelog-дайджест после успешного
-  прогона с собранными пакетами (default false; источники обращаются в сеть,
-  без `endpoint` — raw-лист; ручная команда `--changelog` работает всегда).
-- `llm_colors` — цвета блоков LLM-вывода (см. «Цвет вывода»); допустимы имена
-  16 базовых цветов плюс `dim`/`bold`, а также `off`/`null` (выключить);
-  невалидное имя — предупреждение и дефолт этого поля.
-- `tiers_dir` — каталог объявленных оператором уровней, по умолчанию
-  `/etc/portage/aimerge/tiers` (env `AIMERGE_TIERS_DIR`). Только чтение; битые
-  строки и неизвестные имена уровней сообщаются с путём (см. «Как уровень
-  находится»). Кэш уровней лежит в `/var/lib/aimerge/tiers.json`
-  (env `AIMERGE_TIERS_CACHE`).
-- `tier_max_calls` / `tier_max_seconds` — потолок обращений к классификатору на
-  один план (90 / 600; ноль отменяет границу). За ним план остаётся
-  консервативным, а в интерактиве сперва спрашивает оператора (см. «Потолок
-  разбора и вопрос оператору»).
-- `tier_concurrency` — сколько обращений к классификатору вести одновременно
-  (default 1). На распределение уровней не влияет: маршруты считаются до первого
-  обращения, запись в кэш сериализована.
+- `endpoint` — an OpenAI-compatible base URL (`/v1/chat/completions`).
+- `model` — the model's name at the provider.
+- `language` — `auto` (from `LC_ALL`/`LC_MESSAGES`/`LANG`) or explicit: a code (`ru`,
+  `en`, `uk`, `de`, `fr`, `es`) or a full name (`russian`, `english`, ...); the value is
+  normalized to a full name (`ru`/`ru_RU.UTF-8` → `Russian`), an unknown one is used as
+  it is. The language directive goes into every LLM call with user-facing output:
+  incident analysis (the agent), the plan digest summary, news/GLSA, consent-menu
+  analysis, the LLM comparison of config files, the changelog digest. In structural
+  JSON answers only human fields are translated — JSON keys and action codes stay
+  English. Interactively, the agent's questions to the operator also come in the
+  configured language (`ask_operator`: `question`, `label`, `consequences`) — the
+  language is fixed right in the tool description; service interface lines
+  (announcements, the choice line, errors) stay English, and with English the prompts
+  and tool specs are byte-identical to the previous ones.
+- `agent.web_access` — whether the agent is allowed web search while diagnosing (on by
+  default). For an etc-config repair the documentation really is fetched: for paths
+  `package.use*`, `package.accept_keywords*`, `package.mask*` or `package.unmask*` naming a
+  `<cat>/<pn>` — the `packages.gentoo.org` page, for every other file — a search of
+  `wiki.gentoo.org`; an unavailable network = an empty context with a warning, the
+  LLM still returns a decision.
+- `show_digest` — print the digest after a successful merge (default true).
+- `etc_update_after_build` — analyse protected config files through the LLM (default
+  true).
+- `changelog_digest` — automatically build the changelog digest after a successful run
+  with built packages (default false; the sources reach out to the network, without an
+  `endpoint` — a raw list; the manual command `--changelog` always works).
+- `llm_colors` — colors of LLM output blocks (see "Output color"); the names of the
+  16 basic colors are allowed plus `dim`/`bold`, and also `off`/`null` (turn off); an
+  invalid name — a warning and that field's default.
+- `tiers_dir` — the directory of operator-declared tiers, by default
+  `/etc/portage/aimerge/tiers` (env `AIMERGE_TIERS_DIR`). Read-only; broken lines and
+  unknown tier names are reported with the path (see "How a tier is found"). The tier
+  cache lives in `/var/lib/aimerge/tiers.json` (env `AIMERGE_TIERS_CACHE`).
+- `tier_max_calls` / `tier_max_seconds` — the cap on classifier calls for one plan
+  (90 / 600; zero removes the bound). Beyond it the plan stays conservative, and
+  interactively it asks the operator first (see "The classification cap and the operator
+  question").
+- `tier_concurrency` — how many classifier calls to run at once (default 1). It does not
+  affect tier assignment: routes are computed before the first call, writes to the cache
+  are serialized.
 
-Неизвестные ключи игнорируются с предупреждением. Старые имена читаются как
-алиасы с предупреждением `deprecated`: `post_run_digest` → `show_digest`,
-`etc_update_llm` → `etc_update_after_build`, плоский `web_access` →
-`agent.web_access`; при конфликте побеждает каноническое имя.
+Unknown keys are ignored with a warning. Old names are read as aliases with a
+`deprecated` warning: `post_run_digest` → `show_digest`, `etc_update_llm` →
+`etc_update_after_build`, flat `web_access` → `agent.web_access`; on a conflict the
+canonical name wins.
 
-## Цвет вывода
+## Output color
 
-- Цвет включается только когда целевой поток — TTY, `NO_COLOR` не задана и
-  `TERM != dumb`; в pipe/файл/CI собственный вывод aimerge полностью plain,
-  переопределения конфигурацией нет. Собственная окраска emerge передаётся
-  как есть — коды ни добавляются, ни удаляются. Так как emerge запускается с
-  захваченным выводом (и его auto-режим не увидел бы TTY), aimerge сам
-  подставляет ему `--color=y`, когда цвет включён и пользователь не задал
-  `--color` сам.
-- Фиксированная палитра собственных сообщений (не настраивается): ошибки —
-  красные, предупреждения — жёлтые, успешный итог — зелёный; строки risk-tier
-  в дайджесте плана и doctor-отчёте — градиент от красного (`boot`) до
-  приглушённого (`rest`), сама строка подписана именем уровня; строки diff
-  `+`/`-` — зелёный/красный; вопрос подтверждения — выделение.
-- Блоки выбора решений (меню вариантов consent/gate, нумерованные опции
-  вопросов агента) явно отделены от текста пустыми строками и баннером
-  `── decisions ──…`: тело блока жёлтое, цифры выбора зелёные, баннер —
-  жирный жёлтый. Теги типов находок в triage-отчёте и kind-токены дайджеста
-  окрашены шкалой важности: красные `severity`, `dep-conflict`, `conflict`,
-  `empty-update`; жёлтые `masked`, `dep-required`, `config-updating`,
-  `world-file`; циановые `important`, `warning`; прочие типы без цвета.
-  Баннер, цвета блока и шкала — фиксированные: `llm_colors` их не перекрывает
-  (имену `off` поддаётся только строка вопроса). В pipe/`NO_COLOR` блок
-  остаётся отделён баннером и пустыми строками, но без escape-кодов.
-- Блоки LLM (ответы модели при `-v`, proposal агента, digest `--changelog`)
-  окрашиваются палитрой `llm_colors` (дефолты: `content` cyan, `reasoning`
-  dim, `question` yellow). Строки, начинающиеся с `QUESTION:`, получают
-  question-цвет — пережиток старой текстовой конвенции вопросов; сам агент
-  теперь спрашивает только через интерактивный канал (см. «Вопросы оператора»),
-  а `-v` по-прежнему управляет показом рассуждений и к цвету не относится.
-- Промпты явно требуют от модели plain text без markdown; aimerge не
-  рендерит markdown и не вычищает его из ответов постфактум.
+- Color is enabled only when the target stream is a TTY, `NO_COLOR` is unset or empty and
+  `TERM != dumb`; into a pipe/file/CI aimerge's own output is fully plain, there is no
+  override by configuration. emerge's own coloring is passed through as it is — codes
+  are neither added nor removed. Since emerge is started with captured output (and its
+  auto mode would not see a TTY), aimerge inserts `--color=y` for it when color is
+  enabled and the user did not set `--color` themselves.
+- A fixed palette for own messages (not configurable): errors — red, warnings — yellow,
+  a successful summary — green; risk-tier lines in the plan digest and the doctor report
+  — a gradient from red (`boot`) to muted (`rest`), the line itself is labeled with the
+  tier name; diff lines `+`/`-` — green/red; a confirmation question — highlighted.
+- Decision blocks (the consent/gate option menus, the numbered options of agent
+  questions) are explicitly separated from the text by empty lines and the banner
+  `── decisions ──…`: the body of the block is yellow, the choice digits green, the
+  banner — bold yellow. The finding-type tags in the triage report and the kind tokens of
+  the digest are colored on an importance scale: red `severity`, `dep-conflict`,
+  `conflict`, `empty-update`; yellow `masked`, `dep-required`, `config-updating`,
+  `world-file`; cyan `important`, `warning`; other types are uncolored. The banner, the
+  block colors and the scale are fixed: `llm_colors` does not override them (only the
+  question line obeys a name `off`). In a pipe/`NO_COLOR` the block stays separated by
+  the banner and empty lines, but without escape codes.
+- LLM blocks (the model's answers under `-v`, the agent's proposal, the `--changelog`
+  digest) are colored with the `llm_colors` palette (defaults: `content` cyan,
+  `reasoning` dim, `question` yellow). Lines starting with `QUESTION:` get the
+  question color — a leftover of the old textual question convention; the agent now asks
+  only through the interactive channel (see "Operator questions"), and `-v` still
+  governs showing reasoning and has nothing to do with color.
+- Prompts explicitly require plain text without markdown from the model; aimerge does
+  not render markdown and does not clean it out of answers after the fact.
 
-## Вопросы оператора
+## Operator questions
 
-Если для диагноза не хватает факта, известного только оператору (нужен ли
-пакет, какую из двух причин чинить), агент задаёт вопрос — но только в
-интерактивном запуске: без `-p/--pretend`, без `--noninteractive` и при
-TTY на stdin. Во всех остальных режимах инструмента вопросов у модели нет
-вовсе (его нет в списке tools), а промпт требует подставить разумное
-допущение и перечислить их в секции `ASSUMPTIONS:` итога.
+If a diagnosis is missing a fact only the operator knows (whether a package is needed,
+which of two causes to fix), the agent asks a question — but only in an interactive run:
+without `-p/--pretend`, without `--noninteractive` and with a TTY on stdin. In every
+other mode the model has no question tool at all (it is not in the tools list), and the
+prompt requires substituting a reasonable assumption and listing them in the
+`ASSUMPTIONS:` section of the summary.
 
-- Один вопрос за раз: 1–6 пронумерованных вариантов, каждый с последствиями
-  и уже проверенный `pretend_emerge`; второй вопрос в том же ходе модели
-  отклоняется, не израсходовав бюджет.
-- Раундов опроса не ограничено (счётчик вопросов снят): гарант выхода —
-  сам оператор, а не лимит. Выход `[q]`, пустой ответ или EOF закрывают опрос
-  до конца запуска — дальше агент обязан закончить proposal с `ASSUMPTIONS:`,
-  зависнуть на вводе невозможно.
-- Исполнимый вариант (из белого списка consent-диалога) помечен ключом
-  whitelist-а: выбор номера возвращает модели этот ключ, исполнение —
-  по-прежнему только за гейтом согласия, после proposal; модель не сочиняет
-  ни ключей, ни команд.
-- Вопрос, варианты, строка выбора и эхо ответа пишутся в stderr вместе со
-  всем выводом агента; цвет — вопрос из палитры `llm_colors`, варианты —
-  фиксированный блок решений (жёлтое тело, зелёные цифры, баннер), в pipe всё
-  plain. Опрос ничего не меняет в системе: ни
-  emerge, ни мерж, ни записи состояния во время вопроса не происходят.
-- Ответ оператора (выбор или свой текст через `c`) возвращается модели как
-  есть — это доверенный ввод человека, а не вывод внешней команды.
+- One question at a time: 1–6 numbered options, each with consequences and already
+  checked by `pretend_emerge`; a second question in the same model turn is rejected
+  without spending the budget.
+- Survey rounds are unlimited (the question counter was removed): the guarantee of an
+  exit is the operator, not a limit. `[q]`, an empty answer or EOF close the survey for
+  the rest of the run — after that the agent must finish with a proposal carrying
+  `ASSUMPTIONS:`, hanging on input is impossible.
+- An executable option (from the consent-dialog whitelist) is marked with a whitelist
+  key: choosing a number returns that key to the model, execution still belongs only to
+  the consent gate, after the proposal; the model makes up neither keys nor commands.
+- The question, the options, the choice line and the echo of the answer are written to
+  stderr together with all agent output; color — the question from the `llm_colors`
+  palette, the options — the fixed decisions block (yellow body, green digits, banner),
+  in a pipe everything is plain. The survey changes nothing in the system: neither
+  emerge, nor a merge, nor a state write happens while asking.
+- The operator's answer (a choice or own text via `c`) is returned to the model as it is
+  — this is trusted human input, not the output of an external command.
 
-## Исчерпание лимита агентом
+## Agent limit exhaustion
 
-Разбор может упереться в лимит: генерация модели обрезана по лимиту токенов/
-контекста (`finish_reason == "length"`) или исчерпан бюджет раундов
-инструментальной петли. Это не считается сломанным агентом: обрезанный
-фрагмент никогда не публикуется как готовый вывод, а усечённые вызовы
-инструментов не исполняются.
+The analysis can hit a limit: the model's generation is cut by the token/context limit
+(`finish_reason == "length"`) or the round budget of the tool loop is exhausted. This is
+not treated as a broken agent: a truncated fragment is never published as finished
+output, and truncated tool calls are not executed.
 
-- Интерактив: агент задаёт вопрос через штатный канал опроса (см. «Вопросы
-  оператора») с вариантами «продолжить разбор / свернуть разбор / завершить».
-  «Продолжить» возобновляет разбор с точки остановки (то же состояние
-  сообщений, увеличенный бюджет раундов) — максимум один раз на разбор;
-  «свернуть» — укороченные окна логов и уменьшенный лимит результатов
-  инструментов; «завершить» (как и нераспознанный ответ, EOF или `[q]`) —
-  итог из накопленных фактов. Второй раз за тот же разбор вопрос не
-  задаётся никогда.
-- Неинтерактив (флаг `--noninteractive`, не-TTY, `-p`): вопросов нет —
-  разбор завершается из накопленных фактов, в
-  `/var/log/aimerge/decisions.log` пишется аудит-запись (`kind:
-  agent-limit`: причина, класс инцидента, `run_id`), в stderr — развёрнутая
-  строка `agent limit exhausted (...)`. Коды выхода emerge не меняются.
-- Прочие сбои агента (недоступный эндпоинт и т.п.) отделены от лимита и
-  ведут себя как раньше: `agent unavailable` / `agent stopped: ...`,
-  консультационный режим, код сбоя emerge не тронут.
+- Interactive: the agent asks a question through the regular survey channel (see
+  "Operator questions") with the options "continue the analysis / narrow the analysis /
+  finish the analysis". "Continue" resumes the analysis from the stopping point (the
+  same message state, a larger round budget) — at most once per analysis; "narrow" —
+  shorter log windows and a smaller tool-result limit; "finish" (like an unrecognized
+  answer, EOF or `[q]`) — a summary from the collected facts. A second time during the
+  same analysis the question is never asked.
+- Noninteractive (the flag `--noninteractive`, non-TTY, `-p`): no questions — the
+  analysis finishes from the collected facts, `/var/log/aimerge/decisions.log` gets an
+  audit record (`kind: agent-limit`: the reason, the incident class, `run_id`), on stderr
+  a detailed line `agent limit exhausted (...)`. emerge's exit codes do not change.
+- Other agent failures (an unavailable endpoint and the like) are separated from the
+  limit and behave as before: `agent unavailable` / `agent stopped: ...`, advisory mode,
+  emerge's failure code untouched.
 
-## Восстановление (rollback)
+## Recovery (rollback)
 
-Перед мержем очереди, где есть уровень строже `display` (номер уровня ≤4), aimerge
-создаёт единую точку восстановления
-на запуск — в любом режиме, включая обычный запуск без `-a`/`-p`; в
-интерактиве точка создаётся только после consent-диалога (см. «Диалог
-согласия»), в безвопросных режимах — до вопросов гейта, как прежде (точка
-всё равно живёт до первого merge): read-only btrfs-снапшот
-(`/.snapshots/aimerge/<run-id>`) либо,
-если снапшот невозможен, tar-архив файлов из CONTENTS заменяемых пакетов в
-`/var/lib/aimerge/archives/<run-id>/` (пользовательские данные `/home`,
-`/root`, кэши в архив не попадают). После успешного мержа точки удаляются;
-если merge не состоялся (отказ оператора), точка удаляется сразу — при
-интерактивном abort диалога согласия она не создаётся вовсе.
-Если создать точку не удалось, а в очереди есть уровень строже `display` (номер ≤4)
-(или уровни не вычислились),
-мерж блокируется (exit 5), если явно не согласоваться против этого.
+Before merging a queue that has a tier stricter than `display` (tier number ≤4),
+aimerge creates a single restore point for the run — in any mode, including a normal
+run without `-a`/`-p`; in interactive mode the point is created only after the consent
+dialog (see "Consent dialog"), in question-less modes — before the gate's questions, as
+before (the point lives until the first merge anyway): a read-only btrfs snapshot
+(`/.snapshots/aimerge/<run-id>`) or, if a snapshot is impossible, a tar archive of the
+CONTENTS files of the replaced packages in `/var/lib/aimerge/archives/<run-id>/` (user
+data `/home`, `/root`, caches do not get into the archive). After a successful merge the
+points are deleted; if the merge did not happen (an operator refusal), the point is
+deleted right away — with an interactive abort of the consent dialog it is not created
+at all. If creating the point failed and the queue has a tier stricter than `display`
+(number ≤4) (or the tiers were not computed), the merge is blocked (exit 5), unless
+consent is given explicitly against that.
 
-Канал отката: разбор последствий → подтверждение → онлайн-восстановление
-(tar-архив распаковывается на место); при root в btrfs-подтоме выдаётся
-пошаговая инструкция с сохранением снапшота/архива (система не изменена).
-`--i-understand-the-risks` подтверждает откат заранее.
+The rollback channel: analyzing the consequences → confirmation → online restoration
+(the tar archive is unpacked into place); with root inside a btrfs subvolume a
+step-by-step instruction is issued instead, keeping the snapshot/archive (the system is
+left unchanged).
+`--i-understand-the-risks` confirms the rollback in advance.
 
-После неудачного merge с сохранённой точкой откат предлагается сразу:
-с флагом ответственности исполняется автономно (и пишется в журнал запуска),
-в интерактиве — вопрос с разбором последствий (отказ ничего не трогает),
-в `--noninteractive` — только подсказка, артефакты сохраняются.
+After a failed merge with a saved rollback point, the rollback is offered right away:
+with the responsibility flag it executes autonomously (and is written to the run log),
+interactively — a question with an analysis of the consequences (a refusal touches
+nothing), in `--noninteractive` — a hint only, the artifacts are kept.
 
-Отдельный режим восстановления — собственный флаг `--rollback` (emerge не
-запускается никогда, даже с атомами): показ точек восстановления из реестра
-(`/.snapshots/aimerge/manifest.json` + обход каталогов, рассинхроны
-помечаются), выбор (по умолчанию — последняя), затем канал отката. Без TTY
-и без флага ответственности — отказ с ручной инструкцией (exit 5);
-с флагом ответственности — автономное восстановление последней точки.
+A separate recovery mode is the own flag `--rollback` (emerge is never started, even
+with atoms): it shows the restore points from the registry
+(`/.snapshots/aimerge/manifest.json` + a directory walk, desynchronizations are marked),
+a choice (the last one by default), then the rollback channel. Without a TTY and without
+the responsibility flag — a refusal with a manual instruction (exit 5); with the
+responsibility flag — an autonomous restore of the last point.
 
-## Дайджесты
+## Digests
 
-- После успешного мерджа в stderr печатается дайджест запуска (собранные пакеты +
-  действия агента). Опция конфига: `show_digest` (default true).
-- `aimerge --changelog` — дайджест изменений: локальные новости, GLESA-индекс,
-  GitHub releases (`gh_repos`), shallow-клоны (`git_urls`, кэш `/var/cache/aimerge/git`);
-  при наличии `endpoint` список сокращает LLM до «самого важного», без него — raw-лист.
-  С включённым `changelog_digest` тот же дайджест (с фокусом на собранные в прогоне
-  пакеты) печатается автоматически после успешного прогона и сохраняется в отчёт
-  прогона (`RunState.changelog`).
+- After a successful merge a run digest is printed to stderr (built packages + the
+  agent's actions). Config option: `show_digest` (default true).
+- `aimerge --changelog` — a digest of changes: local news, the GLESA index,
+  GitHub releases (`gh_repos`), shallow clones (`git_urls`, cache `/var/cache/aimerge/git`);
+  with an `endpoint` an LLM cuts the list down to "the most important", without it — a raw
+  list. With `changelog_digest` on, the same digest (focused on the packages built in the
+  run) is printed automatically after a successful run and saved into the run report
+  (`RunState.changelog`).
 
-## Чек-лист ручной верификации на живом хосте (14.2, выполняет пользователь)
+## Manual verification checklist on a live host (14.2, performed by the user)
 
-Полные команды — в `LIVE_CHECKS.md`; кратко:
+The full commands are in `LIVE_CHECKS.md`; briefly:
 
-- [ ] полный цикл без снапшота на очереди уровня `rest`: `sudo aimerge --ask app-misc/<мелкий-пакет>`
-      → план+digest → подтверждение → мердж rc=0 → дайджест запуска, снапшот не создавался
-      (`btrfs subvolume list /.snapshots | grep aimerge` пусто).
-- [ ] критичный пакет на btrfs: `sudo aimerge --ask sys-apps/<критичный>`
-      → снапшот `/.snapshots/aimerge/<run-id>` создался; после успеха — удалён;
-      при откате-сценарии (`Ctrl+C` до завершения) инструкция восстановлена, снапшот жив.
-- [ ] config-protect: пакет с конфигом → показ диффа, LLM-решение с цитатами,
-      .pre-aimerge бэкап, ._cfg0000_ удалён только после «y».
-- [ ] `--noninteractive`: очередь только `rest` чинится сама; более строгий уровень и
-      смешанная очередь (`boot` + `rest`) — отказ с exit 7 (гейт автономности до
-      мутаций; живой сценарий — `LIVE_CHECKS.md`, «Отказ автономности на смешанной очереди»).
-- [ ] Петля починки: сбой merge на живом хосте в интерактиве → выбор варианта `[1]`
-      → «applied repair variant» в stderr → повтор emerge; `q` → «consent gate:
-      quit — system untouched» и код сбоя; `--i-understand-the-risks` — применение
-      без вопроса и строка в decisions.log.
-- [ ] `aimerge --changelog` — дайджест без падения при недоступных GitHub/git.
-- [ ] Префлайт обычного запуска: `sudo aimerge sys-apps/<критичный>` → снапшот
-      создан до вопроса emerge; `aimerge app-misc/<мелкий>` → дайджест/doctor в
-      stderr, stdout — только вывод emerge.
+- [ ] a full cycle without a snapshot on a `rest`-tier queue: `sudo aimerge --ask app-misc/<small-pkg>`
+      → plan+digest → confirmation → merge rc=0 → the run digest, no snapshot was created
+      (`btrfs subvolume list /.snapshots | grep aimerge` is empty).
+- [ ] a critical package on btrfs: `sudo aimerge --ask sys-apps/<critical-pkg>`
+      → the snapshot `/.snapshots/aimerge/<run-id>` was created; after success — deleted;
+      in a rollback scenario (`Ctrl+C` before it finishes) the instruction is restored, the snapshot is alive.
+- [ ] config-protect: a package with a config → the diff is shown, an LLM decision with
+      quoted lines, .pre-aimerge backup, ._cfg0000_ is deleted only after "y".
+- [ ] `--noninteractive`: a queue of only `rest` fixes itself; a stricter tier and a
+      mixed queue (`boot` + `rest`) — refusal with exit 7 (the autonomy gate before
+      mutations; the live scenario — `LIVE_CHECKS.md`, "Autonomy refusal on a mixed queue").
+- [ ] The repair loop: a merge failure on a live host interactively → choosing option `[1]`
+      → "applied repair variant" on stderr → an emerge retry; `q` → "consent gate:
+      quit — system untouched" and the failure code; `--i-understand-the-risks` — applying
+      without a question and a line in decisions.log.
+- [ ] `aimerge --changelog` — a digest without crashing when GitHub/git are unavailable.
+- [ ] Preflight of a normal run: `sudo aimerge sys-apps/<critical-pkg>` → a snapshot
+      created before emerge's question; `aimerge app-misc/<small-pkg>` → the digest/doctor on
+      stderr, stdout — emerge's output only.
+
+## Command-line reference
+
+The complete list of everything the command line accepts. `aimerge` has no subcommands:
+modes are chosen by flags, and every argument that is not listed here goes to `emerge`
+unchanged.
+
+### Own flags
+
+Recognized at any position, matched exactly, take no value, idempotent when repeated.
+
+| Flag | Effect |
+| --- | --- |
+| `--noninteractive` | No consent dialogue and no repair menu: stdin is not read for those, not even on a TTY. Mutations are decided by the autonomy matrix, and in this mode an unwritable decision log blocks them. Known exception: with `-a` and a config-file incident after a failed merge the etc-config confirmation still reads stdin (see "Known deviations"). No recovery point means the run aborts instead of asking; a failed merge only prints a hint about `aimerge --rollback`. |
+| `--i-understand-what-i-am-doing-and-take-full-responsibility-for-consequences` | Full autonomy at every risk tier, including executing a rollback: a failed merge is restored automatically, and a noninteractive `--rollback` is allowed. Verification of the recovery point is still required. |
+| `--i-understand-the-risks` | Short alias of the flag above — the same mode, the same effect; using both is fine. |
+| `--changelog` | Print the changelog digest (Gentoo news, GLSA, configured GitHub and git feeds) instead of emerging anything. Works without an LLM endpoint (then it is a raw list, no summary) and bypasses both the portage version check and the systemd check. Exits 0; with a configured but unreachable endpoint it stops with `aimerge: LLM request failed: …` and a non-zero code. |
+| `--rollback` | Recovery mode: list the recorded recovery points, ask which one to restore (`[N]` is the newest), confirm, restore. `emerge` is never started. The version and init checks still apply, so this mode can also return 3, 4 or 6. `--noninteractive` without the responsibility flag is refused with exit 5, as is the case with no usable point. |
+
+### Meta flags
+
+Recognized **only as the first argument**. Anywhere else they are ordinary `emerge`
+arguments, which is what lets `emerge --help`-style usage keep working.
+
+| Flag | Effect |
+| --- | --- |
+| `--version`, `-V` | Prints `aimerge <version>` and the Portage version next to it; exits 0, or 3 when the Portage Python API is not importable. |
+| `--help` | Prints the list of own flags and the note that any other argument is `emerge`'s own; exits 0. `-h` is **not** an aimerge flag — it goes to `emerge`, so `aimerge -h` is `emerge` help. |
+
+Both work even when the portage version check would otherwise stop the run.
+
+### emerge flags that aimerge reads or rewrites
+
+| Flag | What happens to it |
+| --- | --- |
+| `-a`, `--ask` | Detected, then **removed** from every `emerge` invocation, so portage never prompts. In an interactive run it is replaced by the consent dialogue; without a TTY it falls back to the one-shot `Proceed? (queue …) [y/N]` on stdin. |
+| `-p`, `--pretend` | Passed through to the plan phase, which is where the plan is built; the run then stops with exit 0 and asks nothing. `--pretend` dominates `--ask`: with both, the message `--pretend takes precedence over --ask` is printed and no merge starts. |
+| `-v`, `--verbose` | Read by aimerge and passed through unchanged. It switches on the request dumps, the streamed reasoning and the detailed progress lines (see "Run progress and `-v`"). |
+| `--resume` | Consumed by aimerge when an incomplete run of aimerge exists — the newest one is taken whatever its argv was, and the plan is rebuilt from the **current** arguments; only the recovery point of that run is reused, with the note `reusing recovery point from earlier attempt`. Otherwise a notice is printed and `--resume` is handed to `emerge` unchanged. The interrupt hint prints the exact command to continue: `aimerge --resume <run-id>`. |
+
+Every run that is not `--pretend` first performs a hidden plan pass,
+`emerge <your arguments minus -a> --pretend`, before anything is merged.
+
+### emerge flags that change what aimerge reports
+
+These are ordinary emerge flags that aimerge does not rewrite, but reads to decide what to
+say about the plan: `-u`, `-D`, `-N`, `--update`, `--deep`, `--newuse`. When one of them is
+present and emerge still answers `Total: 0 packages`, the exit code alone is not trusted: the
+run reports `plan DEGRADED despite exit code 0`, and the finding is colored as a failure (see
+"Output color" for the finding types: `severity`, `dep-conflict`, `masked`, `dep-required`,
+`config-updating`, `world-file`, `important`, `warning`).
+
+### Injected arguments
+
+`run_emerge_capturing` prefixes `--color=y` to every `emerge` invocation, unless the user
+already passed `--color` in any form or color is off — and the decision is always
+taken from aimerge's stdout (`NO_COLOR`, `TERM=dumb`, not a TTY), never from the stream
+a run mirrors emerge's output to. Each launch is announced on stderr as `running: <argv>`.
+
+### Parsing rules
+
+- Own flags are matched by exact string: no abbreviation (`--noninteractiv` is not a flag),
+  no `=value` form, no clustering of long options.
+- Short clusters are understood for the emerge flags aimerge reads: `-av` counts as `-a` and
+  is rewritten to `-v`; a cluster emptied by that rewrite disappears.
+- `--` has no special meaning to aimerge — it is passed to `emerge`, and own flags written
+  after it are still stripped. Long forms with a value (`--pretend=y`) are not detected as
+  pretend.
+- Unknown flags are never rejected by aimerge; `emerge` reports them and its exit code wins.
+- There is no `--config`/`-c` option; the config file is relocated by the environment only.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success, or the `emerge` return code passed through after a merge; also `--help`, `--version`, a finished `--pretend` run, a declined consent dialogue in a run that had `-a`, a declined legacy `Proceed?`, `--changelog` when the feeds answer, and a `--rollback` that completed, was refused at its own confirmation or was answered with manual instructions. |
+| emerge's code | Passed through when the plan phase or the merge fails and no repair (or no further repair) applies. |
+| 3 | The Portage Python API is not importable. |
+| 4 | Version incompatibility: aimerge's `major.minor` differs from portage's. |
+| 5 | Recovery-point trouble: the snapshot failed and the run aborted; or `--rollback` found no usable point, or ran `--noninteractive` without the responsibility flag. |
+| 6 | The init system is not systemd and the run would mutate (`--pretend` only warns). |
+| 7 | The autonomy gate refused the merge; the unused recovery point is cleaned up first. |
+A `--changelog` whose configured endpoint does not answer is the one path that exits with a
+traceback (code 1); every other mode turns its own failures into a message plus one of
+the codes above.
+
+| 130 | The consent dialogue was aborted or declined in a run **without** `-a`; the run stays resumable with `--resume`. A `Ctrl+C` during the merge is re-raised, so the interpreter's conventional 130 applies as well. |
+
+### Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `AIMERGE_CONFIG` | Path of the config file. It replaces the built-in `/etc/portage/aimerge.json` only while that default is in effect. |
+| `AIMERGE_RUNS_DIR` | Directory of run state and artifacts instead of `/var/lib/aimerge/runs`. |
+| `AIMERGE_TIERS_CACHE` | Risk-tier cache file instead of `/var/lib/aimerge/tiers.json`. |
+| `AIMERGE_TIERS_DIR` | Directory of operator-declared tiers; wins over the `tiers_dir` config key. |
+| `AIMERGE_PROMPTS_DIR` | The only prompt-rules directory to use — no fallbacks, so a wrong value fails loudly with the checked path. |
+| `NO_COLOR` | Any non-empty value: no ANSI in aimerge's output and no `--color=y` injected into emerge. |
+| `TERM` | `dumb` suppresses color the same way. |
+| `LC_ALL`, `LC_MESSAGES`, `LANG` | Consulted in this order only when `language` is `auto`; the first non-empty value decides the language of LLM output, unknown means English. |
+
+## Configuration reference
+
+`/etc/portage/aimerge.json` is a single JSON **object** — no user-level file, no drop-in
+directory, no key file. It is installed by the ebuild from
+`/usr/share/aimerge/aimerge.json.default` with mode `0600 root:root`, and only when absent:
+updating the package never rewrites your file. A missing file is not an error, every key
+then keeps its built-in default. A file that is not an object, or is not valid JSON, raises
+a config error naming the path — and that is where it stops: the step that needed the file
+reports it (`plan enrichment skipped: aimerge: cannot parse …`) and continues on built-in
+defaults, so a broken file quietly costs you the endpoint, the declared tiers and the
+digests instead of failing the run. A mode that grants group or other any access produces a warning
+(`chmod 600 recommended`), because the file can hold `api_key`.
+
+Lookup order: an explicitly chosen path (API only), else `AIMERGE_CONFIG`, else
+`/etc/portage/aimerge.json`. Unknown keys are ignored with
+`aimerge: config: ignoring unknown key '…'`.
+
+Warnings are part of the interface: a key that is not understood is
+`aimerge: config: ignoring unknown key '<key>'`, an unknown key inside the agent section adds
+the prefix (`ignoring unknown key 'agent.<sub>'`), a non-object section is
+`'agent' must be a JSON object; ignoring`, a non-object color map is
+`llm_colors must be a JSON object; using defaults` and a bad color name is
+`llm_colors.<key>: unknown color <value>; using default <default>`. Every one of them leaves
+the run going on the default for that key. A tier cache that cannot be read or parsed is
+reported the same way, including `N record(s) lost`, and simply starts empty.
+
+### Keys
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `endpoint` | string | `null` | OpenAI-compatible base URL; `/chat/completions` is appended. Without it any LLM use fails with `no LLM endpoint configured`, and features that only decorate output are skipped silently. |
+| `model` | string | `null` | Provider model name sent in every request; empty becomes the literal `default`. |
+| `api_key` | string | `null` | Bearer token for `Authorization`; masked in `-v` dumps. |
+| `language` | string | `"auto"` | Language of LLM output. `auto` reads `LC_ALL`, `LC_MESSAGES`, `LANG`; a code (`ru`, `en`, `uk`, `de`, `fr`, `es`) or a full name also works, region suffixes are stripped (`ru_RU.UTF-8` → `Russian`), an unknown value is passed through as it is. |
+| `show_digest` | bool | `true` | Print the run digest (`aimerge: run digest:` — built and installed packages, the tier picture, the path of the justifications) after a successful merge. The plan digest of the plan phase is not governed by this key. |
+| `etc_update_after_build` | bool | `true` | Resolve protected `._cfg*` config files with the model after a build. Off means diffs only, no actions. The plan-phase note `IMPORTANT: config file … needs updating` is independent of this key. |
+| `changelog_digest` | bool | `false` | Build the changelog digest automatically after a run that built something. Off by default because the feeds reach the network; failures never change the exit code. |
+| `gh_repos` | list of strings | `[]` | `owner/repo` entries whose GitHub releases feed the changelog digest (`api.github.com`, 15 s timeout). |
+| `git_urls` | list of strings | `[]` | Git URLs shallow-cloned and incrementally fetched into `/var/cache/aimerge/git` for the changelog digest. |
+| `news_dir` | string | `/var/lib/eselect-news/news` | Directory of `*.news` files; the 5 newest by mtime feed the news digest. |
+| `llm_colors` | object | `{"content":"cyan","reasoning":"dim","question":"yellow"}` | Colors of the three LLM output slots. A partial object is merged over the defaults; `null` or `"off"` disables a slot. |
+| `tiers_dir` | string | `/etc/portage/aimerge/tiers` | Operator-declared risk tiers, one atom per line (`cat/pkg` or `=cat/pkg-version`) in a file inside a directory named by tier (`boot`…`rest` or `1`…`5`). Read-only for aimerge; every skipped line is reported with `path:line`. `AIMERGE_TIERS_DIR` wins over this key. |
+| `tier_max_calls` | int ≥ 0 | `90` | Ceiling of classifier calls per plan. `0` removes that axis; if both axes are 0 the model work is unbounded and the boundary question is never asked at all. |
+| `tier_max_seconds` | int ≥ 0 | `600` | Wall-clock ceiling of classifier work per plan; `0` removes that axis. |
+| `tier_concurrency` | int ≥ 1 | `1` | Parallel classifier requests. Never changes a tier: routes are computed before the first call and cache writes are serialized. |
+| `agent.web_access` | bool | `true` | Whether the agent may fetch web documentation while diagnosing (packages.gentoo.org, wiki.gentoo.org; https only, 128 KB cap). |
+
+Numeric keys are validated: a bool, a non-number, a numeric **string** (`"90"`) or a value
+below the floor is replaced by the default with a warning naming the key, the value and the
+floor; a float is truncated. Other types are not validated — a truthy string in a boolean
+key counts as true.
+
+Accepted `llm_colors` names (anything else is rejected with a warning and the default for
+that slot): `off`, `bold`, `dim`, `black`, `red`, `green`, `yellow`, `blue`, `magenta`,
+`cyan`, `white`, `bright-black`, `bright-red`, `bright-green`, `bright-yellow`,
+`bright-blue`, `bright-magenta`, `bright-cyan`, `bright-white`. Whether color is emitted at
+all is decided by the stream being a TTY and by `NO_COLOR`/`TERM`, never by configuration.
+
+### Deprecated and removed keys
+
+| Old key | Now | Behaviour |
+| --- | --- | --- |
+| `post_run_digest` | `show_digest` | Read as an alias with a `deprecated` warning; if `show_digest` is also set the canonical key wins and the alias is ignored. |
+| `etc_update_llm` | `etc_update_after_build` | Same alias rules. |
+| `web_access` (flat) | `agent.web_access` | Read as an alias with a `deprecated` warning. `agent.web_access` wins over it, reported as `flat 'web_access' ignored: 'agent.web_access' wins`; the override only happens when `agent` is an object that actually contains `web_access`, so `"agent": {}` together with a flat key lets the flat key through and prints no deprecation warning. |
+| `reasoning_show` | — (removed) | Ignored with a warning pointing at `-v`/`--verbose`, which is what now controls reasoning output. |
+
+## Data layout
+
+Everything aimerge keeps on disk, with the variable or key that relocates it, who creates
+it, and what happens to it over time.
+
+| Path | Relocated by | Created by | Contents |
+| --- | --- | --- | --- |
+| `/etc/portage/aimerge.json` | `AIMERGE_CONFIG` | the ebuild (mode `0600`), the operator edits it | the configuration |
+| `/etc/portage/aimerge/tiers/<tier>/…` | `tiers_dir`, `AIMERGE_TIERS_DIR` | **the operator** | declared risk tiers, one atom per line; aimerge only reads it and reports every skipped line |
+| `/var/lib/aimerge/tiers.json` | `AIMERGE_TIERS_CACHE` | aimerge, atomically (temp file + `os.replace`, ownership mirrored from the file it replaces) | the risk-tier cache: per package and flag-state the tier, its source, the reason, evidence and the model answer |
+| `/var/lib/aimerge/runs/<run-id>.json` | `AIMERGE_RUNS_DIR` | aimerge | run state machine: argv, mode, plan, incident, protection, agent proposal, repair cycles, triage verdict, classification statistics, the changelog text, the rollback outcome and the path of the answers file. Overwritten in place; `--resume` reads the newest incomplete one |
+| `/var/lib/aimerge/runs/<run-id>/plan-output.txt` | `AIMERGE_RUNS_DIR` | aimerge | the full plan-phase output with escapes stripped — the file the degraded-plan slices and the `[capped; full text: …]` banner point at |
+| `/var/lib/aimerge/runs/<run-id>/tier-answers.json` | `AIMERGE_RUNS_DIR` | aimerge, once per run, and only when an endpoint answered at least one classification (a hint/declared/heuristic-only run leaves no file) | the tier justifications: per package the tier, its source, the reason, the evidence and the raw answer |
+| `/var/log/aimerge/journal.jsonl` | — | aimerge (directory created on demand) | append-only journal of **verified successes only**: error fingerprint, class, cpv, context excerpt, solution, actions, run id, timestamp, what verified it and the overlay reference. Used as precedents |
+| `/var/log/aimerge/decisions.log` | — | aimerge | append-only audit of every automated decision (apply/deny/decline, tier set, reason, argv, backup, undo). Written before the mutation; unwritable in noninteractive mode means no mutation |
+| `/.snapshots/aimerge/<run-id>` | — | `btrfs subvolume snapshot -r /` | read-only snapshot of `/`, created when the plan contains anything at tier `≤ 4` |
+| `/.snapshots/aimerge/manifest.json` | — | aimerge | registry of recovery points (run id, kind, path, packages with tiers, notes); best-effort, never fatal |
+| `/var/lib/aimerge/archives/<run_id>/files.tar` + `manifest.json` | — | aimerge | fallback content archive when btrfs is unavailable or the snapshot failed: system files and configs only, `/home`, `/root`, `/var/cache`, `/var/tmp`, `/tmp` excluded |
+| `/var/lib/aimerge/overlay/…` | — | aimerge | the local overlay written by the repair ladder: `<cat>/<pn>/<pn>-<pv>.ebuild`, `<cat>/files/<pv>/`, a `Manifest` whose digests aimerge computes itself, plus `registry.json` with the reason and journal reference for every copied package |
+| `/etc/portage/repos.conf/aimerge.conf` | — | nobody in this build (see "Known deviations") | where the overlay would be registered with portage (`location=/var/lib/aimerge/overlay`, `priority=99`, `auto-sync=false`); the writer exists and is tested, but neither the repair path nor the ebuild calls it, so the operator registers the overlay by hand |
+| `/var/lib/aimerge/prompts/system.json` | — | nobody in this build (see "Known deviations") | the reserved location for system-dependent prompts, next to the read-only rules; nothing writes it yet |
+| `/usr/share/aimerge/prompts/rules/*.md` | `AIMERGE_PROMPTS_DIR` | the ebuild | the prompt rules; in a checkout `./prompts` relative to the working directory is preferred |
+| `/usr/share/aimerge/aimerge.json.default` | — | the ebuild | the config template copied on first install |
+| `/etc/portage/package.use`, `package.accept_keywords`, `package.mask`, `package.unmask`, `package.env`, `package.license` (or `package.<kind>/<category>` when the channel is a directory) | — | portage; aimerge appends | one line per applied action plus the audit comment `# aimerge: <date> <run-id> <reason>`; the undo of a run removes exactly those marked lines and leaves the file itself |
+| `/etc/portage/patches/<cat>/<pn>/10-aimerge-fix.diff` | — | nobody in this build (see "Known deviations") | the user-patch level of the repair ladder, with the same audit header; the writer exists and is tested, but no repair route produces a patch yet |
+| `/etc/portage/…/<file>` + `<file>.pre-aimerge` | — | aimerge when applying a config-file decision | the merged config file written atomically, with the previous content kept as `<file>.pre-aimerge`; the handled `._cfgNNNNN_…` file is unlinked |
+| `/var/lib/portage/world` | — | portage | read repeatedly (validation, effect checks); never written directly |
+| `/var/lib/portage/world.aimerge.<run-id>.bak` | — | aimerge before `emaint --fix world` | the copy the world-file repair can be undone from |
+| `/var/cache/aimerge/git/<repo>` | — | aimerge | shallow clones fetched incrementally for the changelog digest |
+| `/var/lib/eselect-news/news` | `news_dir` | `eselect news` | `*.news` files behind the **changelog** digest (the news digest of a run comes from `eselect news`); the files are read-only for aimerge |
+| `/var/cache/portage/glsa/index-cache` | — | `glsa-check` | GLSA index; only file names are read |
+| `/var/tmp/portage/<cpv>/temp/*.log`, `/var/log/portage`, `/var/lib/portage` | — | portage | build logs and state, read through the tool sandbox (its jail roots, plus the run's artifact directory while a plan is analyzed) |
+| `/run/systemd/system`, `/proc/1/comm` | — | the system | the init-system check and the machine context of the prompt |
+| `/usr/share/doc`, `/usr/share/man` | — | the system | local documentation read while resolving a protected config file (at most 4 files, 4000 characters each) |
+
+Retention and ownership:
+
+- **Never pruned by the program**: the run directory with its artifacts, the journal, the
+  decision log, the tier cache, `/var/cache/aimerge/git`, the world backups and every
+  `.pre-aimerge` file. Cleanup is a deliberate operator action.
+- **Deleted after a successful merge**: the recovery point of that run (snapshot or
+  archive) and its registry entry. On a failure or an interrupt the point is kept and its
+  path is printed; `aimerge --rollback` lists what is on disk, including points whose
+  registry entry is missing, and restores them.
+- **Operator-owned, read-only for aimerge**: `/etc/portage/aimerge/tiers`, the news
+  directory, the GLSA index cache and the installed prompt rules. aimerge writes nothing
+  there and complains out loud when it cannot read them.
+- **Written only through the consent and audit path**: the `package.*` channels, the
+  overlay, protected config files and the world-file repair. Every one of them is
+  announced before execution and recorded in the decision log.
+- **Configured but never written by this build**: `/etc/portage/patches`,
+  `/etc/portage/repos.conf/aimerge.conf` and `/var/lib/aimerge/prompts/system.json`.
+
+## Known deviations
+
+The audit that accompanied the English transition of this README (change
+`english-docs-and-complete-readme`) found behaviour where the implementation lags behind the
+specifications. The README documents what the build **does**; these are the gaps to close in
+code, listed so that neither side pretends otherwise:
+
+- **A question in a question-free mode.** `agent-loop-consent` and `consent-dialogue` promise
+  no questions under `--noninteractive`, yet with `-a` and a `config-protect` incident after a
+  failed merge the etc-config confirmation reads stdin (`cli._etc_flow`).
+- **The overlay is never registered.** `overlay-patching` requires `/etc/portage/repos.conf`
+  registration and `overlay.ensure_layout` writes it, but no runtime path or ebuild step calls
+  it, so a package copied into `/var/lib/aimerge/overlay` sits in an unregistered repository.
+- **The user-patch ladder level is unwired.** `/etc/portage/patches/<cat>/<pn>` is the second
+  level of `overlay-patching` and `config_edit.apply_user_patch` is tested, but no interpreter
+  of model actions produces a patch, so the model's second level is unreachable.
+- **Generated prompts have no writer.** `config-prompts` places system-dependent prompts in
+  `/var/lib/aimerge/prompts`, and `prompts.write_generated` exists, but no runtime path calls
+  it; only the read-only rules are used.
+- **The stdout contract bends in `-p`/`-a`.** `console-output` says aimerge stdout holds only
+  emerge stdout, while the plan-phase block is mirrored to stdout in those two modes (described
+  above under "Output streams").
+- **`--changelog` is not failure-proof.** the automatic digest swallows every digest error;
+  the manual flag lets an unreachable endpoint escape as `LLMError` with a traceback.
+
+## Development and credits
+
+This project was developed with **opencode** together with **OpenSpec**: the specifications
+under `openspec/specs/` are the behavior contract, `openspec/changes/` holds the change
+proposals that produced the code, and `DECISIONS.md` records the decisions taken in those
+development sessions. The current documentation, specifications and code comments are written in
+English; the only localized runtime strings are the deliberate bilingual layer described in
+`DECISIONS.md`, and service console lines stay English at any `language` setting.
+Released under GPL-3.0-or-later.
