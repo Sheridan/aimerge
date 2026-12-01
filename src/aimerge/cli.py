@@ -910,15 +910,24 @@ def _post_run_digest(run, output, config_path, runs_dir, verbose: bool = False) 
 
 
 def _changelog_mode(config_path, verbose=False) -> int:
+    """`--changelog`: the digest of the configured feeds. A digest that could not
+    be built is one error line and the generic failure code, never a traceback —
+    the manual invocation reports the way the automatic one degrades, only with
+    the exit code to match (spec: run-reporting "Manual changelog invocation
+    fails soft")."""
     try:
         cfg = load_config(config_path)
     except (ConfigError, FileNotFoundError):
         cfg = Config()
-    client = LLMClient(cfg, verbose=verbose) if cfg.endpoint else None
-    text = changelog.collect_digest(
-        gh_repos=cfg.gh_repos, git_urls=cfg.git_urls, news_dir=cfg.news_dir, client=client,
-        language=cfg.resolved_language()
-    )
+    try:
+        client = LLMClient(cfg, verbose=verbose) if cfg.endpoint else None
+        text = changelog.collect_digest(
+            gh_repos=cfg.gh_repos, git_urls=cfg.git_urls, news_dir=cfg.news_dir, client=client,
+            language=cfg.resolved_language()
+        )
+    except (LLMError, OSError, ValueError) as exc:
+        print(ui.err(f"changelog failed: {exc}"), file=sys.stderr)
+        return 1
     if client is not None:
         ui.paint_llm_block(text, cfg.llm_colors, sys.stdout)
     else:

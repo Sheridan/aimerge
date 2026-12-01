@@ -440,6 +440,61 @@ def test_changelog_mode_local_news_only(tmp_path, capsys):
     assert "OpenSSL upgrade needed" in out
 
 
+def test_changelog_mode_unreachable_endpoint_fails_soft(tmp_path, monkeypatch, capsys):
+    """spec: run-reporting "Manual changelog invocation fails soft" — an endpoint
+    that does not answer is one error line and exit 1, not a traceback."""
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"endpoint": "http://127.0.0.1:1/v1", "gh_repos": [], "git_urls": []}))
+
+    def boom(cfg, verbose=False):
+        return None
+
+    monkeypatch.setattr(cli, "LLMClient", boom)
+    monkeypatch.setattr(cli.changelog, "collect_digest",
+                        lambda **kw: (_ for _ in ()).throw(cli.LLMError("HTTP 404: no such model")))
+    rc = cli.main(["--changelog"], "emerge", config_path=str(cfg), runs_dir=str(tmp_path))
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "changelog failed: HTTP 404" in captured.err
+    assert "Traceback" not in captured.err + captured.out
+
+
+def test_changelog_mode_unreadable_source_fails_soft(tmp_path, monkeypatch, capsys):
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"gh_repos": [], "git_urls": []}))
+    monkeypatch.setattr(cli.changelog, "collect_digest",
+                        lambda **kw: (_ for _ in ()).throw(PermissionError("news dir is 0700")))
+    assert cli.main(["--changelog"], "emerge", config_path=str(cfg),
+                    runs_dir=str(tmp_path)) == 1
+    assert "news dir is 0700" in capsys.readouterr().err
+
+
+def test_changelog_mode_success_still_exits_zero(tmp_path, capsys):
+    news = tmp_path / "news"
+    news.mkdir()
+    (news / "2026-02-02-kernel.news").write_text("Title: Kernel bump\nRead it.\n")
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"news_dir": str(news), "gh_repos": [], "git_urls": []}))
+    assert cli.main(["--changelog"], "emerge", config_path=str(cfg),
+                    runs_dir=str(tmp_path)) == 0
+    assert "Kernel bump" in capsys.readouterr().out
+
+
+def test_post_run_digest_failure_still_only_warns(emerge_stub, ok_compat, monkeypatch, tmp_path,
+                                                  capsys):
+    """The asymmetry the requirement states: after a run a failed digest is a
+    warning and the merge's own exit code (spec: run-reporting)."""
+    binary, calls = emerge_stub
+    cfg = _changelog_cfg(tmp_path, changelog_digest=True)
+    monkeypatch.setattr(cli.changelog, "collect_digest",
+                        lambda **kw: (_ for _ in ()).throw(RuntimeError("endpoint down")))
+    rc = cli.main(["--noninteractive", "--i-understand-the-risks", "app-misc/foo"],
+                  emerge_binary=binary, config_path=str(cfg), runs_dir=str(tmp_path),
+                  plan_fn=lambda a, s: Plan(entries=[PlanEntry("app-misc/foo-1.0", 5, "h")]))
+    assert rc == 0  # the merge succeeded; the digest is beside the point
+    assert "changelog digest skipped" in capsys.readouterr().err
+
+
 def test_status_messages_plain_under_capturing(emerge_stub, ok_compat, tmp_path, capsys):
     binary, _ = emerge_stub
     rc = cli.main(

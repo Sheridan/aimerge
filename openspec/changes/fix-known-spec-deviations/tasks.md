@@ -85,11 +85,11 @@ is stderr-only")
 ## 6. `--changelog` fails soft (design D6, spec: run-reporting "Manual changelog invocation fails
 soft")
 
-- [ ] 6.1 Wrap the body of `_changelog_mode` after the config load: `(LLMError, OSError,
+- [x] 6.1 Wrap the body of `_changelog_mode` after the config load: `(LLMError, OSError,
       ValueError)` -> one `ui.err("changelog failed: …")` on stderr, return 1; no traceback
-- [ ] 6.2 Success path unchanged (painted digest on stdout, exit 0); the automatic post-run digest
+- [x] 6.2 Success path unchanged (painted digest on stdout, exit 0); the automatic post-run digest
       keeps swallowing errors as warnings
-- [ ] 6.3 Tests: an endpoint that raises yields the single error line and exit 1; a usable local
+- [x] 6.3 Tests: an endpoint that raises yields the single error line and exit 1; a usable local
       source still exits 0; the post-run digest path still only warns
 
 ## 7. Documentation and guards (design D7)
