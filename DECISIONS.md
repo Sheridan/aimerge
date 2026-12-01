@@ -140,3 +140,39 @@ it to list.
   reports; the automatic post-run digest keeps swallowing the same failures into warnings,
   because there the merge's own exit code is the answer that matters. The asymmetry is the
   requirement, and the README's exit-code table now says so.
+
+## 2026-12-01 — the undo wording is the undo channel
+
+Change `executable-undo-wording`. Three entry points undo what a run wrote
+(`config_edit.remove_by_run`, `config_edit.remove_patches_by_run`, `overlay.remove_package`),
+none of them reachable from the interface, while the consent menu promised "remove the run's
+lines" and the repair-loop menu promised nothing.
+
+- **The wording was fixed instead of the CLI.** An `--undo` command was the obvious alternative
+  and was rejected: it is a new mutation surface, and every question about it — consent, the
+  autonomy matrix, the audit, exit codes, what happens with a wrong run id — would need its own
+  answer. The defect was that an operator could not act on the promise, and a promise that names
+  a runnable command needs no new surface to become actionable. If a CLI channel is ever wanted,
+  these three functions are what it would call.
+- **The named command is the library entry point, not a shell pipeline.** `sed -i '/# aimerge:
+  .*<run-id>/d'` looks friendlier and is wrong: it cannot walk a directory channel, it rewrites
+  the file with the invoker's permissions, and it drops the rule "only this run's lines, never the
+  file itself". `python3 -c "from aimerge.config_edit import remove_by_run; remove_by_run('…')"`
+  runs the code the tests run, and `config_edit`/`overlay` import only the standard library and
+  `aimerge.ui`, so it works on a host where portage is not the interpreter's problem.
+- **The residue is named.** `overlay.remove_package` deletes the registry entry and the copied
+  ebuild; the copied `files/<pv>` tree, the `Manifest` and the ebuild-side extras stay. A wording
+  that stops at the command is a smaller lie than a command that undoes half a change, and still a
+  lie, so the overlay wording continues past the command into what the operator removes by hand.
+- **The command appears only together with a run id.** `undo_text` without `run_id` returns the
+  description alone: a placeholder id would advertise a command that removes nothing, which is
+  worse than prose.
+- **After the run the undo is repeated, and in one case it is unavoidable.** The digest lists the
+  applied repairs with the wording of each channel; when a run applied a repair and created no
+  recovery point — the `rest` tier never creates one, and a success deletes the point it did
+  create — the `undo:` line is printed even with `show_digest` off. Everywhere else the recovery
+  point stays the primary undo and the run does not lecture about the second way.
+- **One formulation, three places.** `_undo_wording` sits next to `_apply_action`, which already
+  interprets the same action types; the menu, the audit line and the digest take their text from
+  it. The run report stores the wording per applied repair, so an operator reading a report days
+  later reads the same command they were shown.

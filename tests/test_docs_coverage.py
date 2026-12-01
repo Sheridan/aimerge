@@ -193,6 +193,20 @@ def test_repair_ladder_levels_are_documented(readme):
     assert _const(prompts, "GENERATED_DIR") in readme
 
 
+def test_the_undo_channel_is_documented(readme):
+    """Undoing a run has no CLI command, so the README is the interface: it must
+    name the commands the option wording prints. Each string is built by the same
+    helper the wording uses, so a renamed entry point fails the docs test instead
+    of leaving an operator a command that no longer imports."""
+    assert "no CLI undo command" in readme
+    for module, fn, arg in (("aimerge.config_edit", "remove_by_run", "7d4d5285"),
+                            ("aimerge.config_edit", "remove_patches_by_run", "7d4d5285"),
+                            ("aimerge.overlay", "remove_package", "app-misc/foo-1.0")):
+        assert config_edit.undo_command(module, fn, arg) in readme, fn
+    # the overlay undo is partial, and the README says what it leaves
+    assert "Manifest" in readme and "registry" in readme
+
+
 def test_data_layout_states_retention_and_ownership(readme):
     """spec: documentation-completeness "README documents the data directories"."""
     section = readme.split("## Data layout", 1)

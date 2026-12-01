@@ -168,10 +168,10 @@ dialogue does not run and is not simulated by a question: see the bullet on decl
   merge, for a degraded plan — repairs from the plan's findings
   (`package.accept_keywords`, etc-update, `emaint --fix world`, `emerge --deselect` —
   removes one world-file entry of a world member) plus "merge as is" with the number
-  of unresolved findings; each option's wording carries the mechanical undo text (a
-  copy of world, `emerge --noreplace`, deleting lines with the audit marker
-  `# aimerge:`); an inexecutable piece of advice is printed as a line outside the
-  list, the model does not make up commands;
+  of unresolved findings; each option's wording carries the mechanical undo text — a
+  copy of world, `emerge --noreplace`, or the command that deletes the lines this run
+  marked with `# aimerge:` (see "Undoing a repair"); an inexecutable piece of advice is
+  printed as a line outside the list, the model does not make up commands;
 - the menu shows at most 6 options: the merge entry is never cut, so on a heavily degraded
   plan the least specific repairs fall off the list first;
 - a number selects a scenario (the autonomy matrix + audit, as in the gate), `y` —
@@ -378,6 +378,9 @@ commands from a closed registry — see "Whitelisted commands"). The
 model's text is advice to the operator only: a command from LLM output is never
 executed.
 
+- Every option that changes the system shows an `undo:` line under its consequences —
+  the same wording the audit line of the apply records, so the operator reads the undo
+  before giving consent; a question-free apply, which shows no menu, still records it.
 - Interactive: numbered options, the chosen one is applied and the original failing
   emerge call is retried; `[q]`/refusal — the system untouched, the proposal stayed in
   the output, the exit code is emerge's failure code (as in advisory mode); more than six
@@ -471,18 +474,41 @@ regular file on the path, no permissions) is a printed refusal
 noninteractive mode such a cycle counts against the repair limit, interactively the menu
 is shown again (the way out is `q`).
 
+### Undoing a repair
+
 The undo for `package.*` edits: the added lines carry the audit marker
 `# aimerge: <date> <run-id> <reason>`, the function `remove_by_run` removes a run's
 lines idempotently, walking `package.*` recursively — including the files inside
 directories — and never removes the files themselves; the line overview
 (`get_package_edit_lines`) sees the same files. The user-patch level has the file-level
 mirror of the same rule, `remove_patches_by_run`: it deletes only the patch files whose
-audit header names the run and leaves what a human put there. Both are library channels of
-the undo machinery — this build has no CLI undo command, and `--rollback` restores the
-recovery point rather than replaying individual edits. The undo text from the table is
-printed in the consent wording of every option and names the actual edited file
-(`package.accept_keywords/dev-libs` on a directory layout) — the same path as in the
-activity announcement on write. The finding `needs updating` from the plan phase is an
+audit header names the run and leaves what a human put there.
+
+This build has **no CLI undo command**: `--rollback` restores the recovery point rather
+than replaying individual edits, and a `rest`-tier run creates no point at all. The undo is
+therefore performed through the library entry points, and the wording of every option names
+the command that does it, with the id of the run that wrote the lines:
+
+```
+undo: remove the run's lines (audit marker '# aimerge:') from package.accept_keywords/dev-libs
+      — as root: python3 -c "from aimerge.config_edit import remove_by_run; remove_by_run('7d4d5285')"
+undo: remove the patches this run wrote under /etc/portage/patches (audit header '# aimerge:')
+      — as root: python3 -c "from aimerge.config_edit import remove_patches_by_run; remove_patches_by_run('7d4d5285')"
+undo: drop app-misc/foo-1.0 from the overlay registry and delete its copied ebuild
+      — as root: python3 -c "from aimerge.overlay import remove_package; remove_package('app-misc/foo-1.0')";
+        it leaves <overlay>/app-misc/files/1.0, <overlay>/app-misc/foo/Manifest and the
+        ebuild-side extras beside it for you to remove
+```
+
+Each of those commands touches only what the named run wrote and changes nothing on a second
+run; a run id that never wrote anything removes nothing. An overlay copy is the one level
+whose undo is partial: `remove_package` drops the registry entry and the ebuild, and the
+wording says what it leaves. `retry` and a read-only check state that no file is changed.
+The undo text from the table is printed in the wording of every option and names the actual
+edited file (`package.accept_keywords/dev-libs` on a directory layout) — the same path as in
+the activity announcement on write, and the same text the audit line of the apply records.
+
+The finding `needs updating` from the plan phase is an
 executable per-file etc-update option by operator consent, independently of
 `etc_update_after_build` (the flag still governs only the post-build channel). In
 `--noninteractive` that option asks nothing: the autonomy gate applies the LLM's decision
@@ -732,7 +758,10 @@ responsibility flag — an autonomous restore of the last point.
 ## Digests
 
 - After a successful merge a run digest is printed to stderr (built packages + the
-  agent's actions). Config option: `show_digest` (default true).
+  agent's actions + the repairs the loop applied with the undo of each of them). Config
+  option: `show_digest` (default true). One exception: when a run applied a repair and
+  created no recovery point, its `undo:` line is printed even with the option off —
+  there is then nothing else to undo the change with.
 - `aimerge --changelog` — a digest of changes: local news, the GLESA index,
   GitHub releases (`gh_repos`), shallow clones (`git_urls`, cache `/var/cache/aimerge/git`);
   with an `endpoint` an LLM cuts the list down to "the most important", without it — a raw
@@ -950,13 +979,13 @@ it, and what happens to it over time.
 | `/.snapshots/aimerge/<run-id>` | — | `btrfs subvolume snapshot -r /` | read-only snapshot of `/`, created when the plan contains anything at tier `≤ 4` |
 | `/.snapshots/aimerge/manifest.json` | — | aimerge | registry of recovery points (run id, kind, path, packages with tiers, notes); best-effort, never fatal |
 | `/var/lib/aimerge/archives/<run_id>/files.tar` + `manifest.json` | — | aimerge | fallback content archive when btrfs is unavailable or the snapshot failed: system files and configs only, `/home`, `/root`, `/var/cache`, `/var/tmp`, `/tmp` excluded |
-| `/var/lib/aimerge/overlay/…` | — | aimerge | the local overlay written by the repair ladder: `<cat>/<pn>/<pn>-<pv>.ebuild`, `<cat>/files/<pv>/`, a `Manifest` whose digests aimerge computes itself, plus `registry.json` with the reason and journal reference for every copied package |
+| `/var/lib/aimerge/overlay/…` | — | aimerge | the local overlay written by the repair ladder: `<cat>/<pn>/<pn>-<pv>.ebuild`, `<cat>/files/<pv>/`, a `Manifest` whose digests aimerge computes itself, plus `registry.json` with the reason and journal reference for every copied package; `overlay.remove_package('<cpv>')` drops the entry and the ebuild and leaves `<cat>/files/<pv>`, the `Manifest` and the ebuild-side extras |
 | `/etc/portage/repos.conf/aimerge.conf` | — | aimerge, on the first overlay copy | registers the overlay with portage (`location=/var/lib/aimerge/overlay`, `priority=99`, `auto-sync=false`), written together with `profiles/repo_name` and `metadata/layout.conf` before the package is copied; an existing operator file is left alone, an unwritable one is one warning plus `"registered": false` in the registry entry — the copy survives and portage does not see it until the operator registers it |
 | `/var/lib/aimerge/prompts/system.json` | `AIMERGE_GENERATED_PROMPTS_DIR` | aimerge, once per process that consulted the model | the system prompt that run actually sent — the rules, the machine context and the incident-dialogue directive as assembled; one file replaced by the next run rather than one file per request, and an unwritable directory is a warning, never a failed run |
 | `/usr/share/aimerge/prompts/rules/*.md` | `AIMERGE_PROMPTS_DIR` | the ebuild | the prompt rules; in a checkout `./prompts` relative to the working directory is preferred |
 | `/usr/share/aimerge/aimerge.json.default` | — | the ebuild | the config template copied on first install |
-| `/etc/portage/package.use`, `package.accept_keywords`, `package.mask`, `package.unmask`, `package.env`, `package.license` (or `package.<kind>/<category>` when the channel is a directory) | — | portage; aimerge appends | one line per applied action plus the audit comment `# aimerge: <date> <run-id> <reason>`; the undo of a run removes exactly those marked lines and leaves the file itself |
-| `/etc/portage/patches/<cat>/<pn>/20-aimerge-<run-id>.diff` | — | aimerge, when the patch level of the ladder is applied | the user-patch level of the repair ladder: a patch taken from the package's own `files/` directory in the tree, with the standard audit header `# aimerge: <date> <run-id> <reason>`; the undo removes exactly the files that carry this run's header and nothing a human put there |
+| `/etc/portage/package.use`, `package.accept_keywords`, `package.mask`, `package.unmask`, `package.env`, `package.license` (or `package.<kind>/<category>` when the channel is a directory) | — | portage; aimerge appends | one line per applied action plus the audit comment `# aimerge: <date> <run-id> <reason>`; the undo of a run removes exactly those marked lines and leaves the file itself — `python3 -c "from aimerge.config_edit import remove_by_run; remove_by_run('<run-id>')"`, the command the option's wording names |
+| `/etc/portage/patches/<cat>/<pn>/20-aimerge-<run-id>.diff` | — | aimerge, when the patch level of the ladder is applied | the user-patch level of the repair ladder: a patch taken from the package's own `files/` directory in the tree, with the standard audit header `# aimerge: <date> <run-id> <reason>`; the undo removes exactly the files that carry this run's header and nothing a human put there — `python3 -c "from aimerge.config_edit import remove_patches_by_run; remove_patches_by_run('<run-id>')"` |
 | `/etc/portage/…/<file>` + `<file>.pre-aimerge` | — | aimerge when applying a config-file decision | the merged config file written atomically, with the previous content kept as `<file>.pre-aimerge`; the handled `._cfgNNNNN_…` file is unlinked |
 | `/var/lib/portage/world` | — | portage | read repeatedly (validation, effect checks); never written directly |
 | `/var/lib/portage/world.aimerge.<run-id>.bak` | — | aimerge before `emaint --fix world` | the copy the world-file repair can be undone from |

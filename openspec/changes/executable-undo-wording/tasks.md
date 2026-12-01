@@ -33,25 +33,25 @@ undo")
 
 ## 3. The undo after the run (design D5; spec: run-reporting "Post-run digest")
 
-- [ ] 3.1 `digest.post_run_digest` gains `  repairs applied: …` from `run.repair` and one
+- [x] 3.1 `digest.post_run_digest` gains `  repairs applied: …` from `run.repair` and one
       `  undo: …` line per distinct channel, deduplicated by command
-- [ ] 3.2 `cli` prints the `undo:` line on stderr even with `show_digest` off when a repair was
+- [x] 3.2 `cli` prints the `undo:` line on stderr even with `show_digest` off when a repair was
       applied and `run.protection` records neither a snapshot nor an archive
-- [ ] 3.3 A run with no applied repair produces no undo line anywhere
-- [ ] 3.4 Tests in `test_digest.py`/`test_cli_integration.py`: two edits of one channel print one
+- [x] 3.3 A run with no applied repair produces no undo line anywhere
+- [x] 3.4 Tests in `test_digest.py`/`test_cli_integration.py`: two edits of one channel print one
       command; a run of two channels prints two; the no-recovery-point case shows the line with the
       digest disabled and shows nothing else of the digest; the clean run shows no undo line
 
 ## 4. Documentation and guards (design D6)
 
-- [ ] 4.1 README: the `package.*` undo paragraph names the command form and states that this build
+- [x] 4.1 README: the `package.*` undo paragraph names the command form and states that this build
       has no CLI undo command; the `package.*` and `/etc/portage/patches` rows of "Data layout"
       repeat it; the overlay row says what `remove_package` leaves behind
-- [ ] 4.2 `DECISIONS.md`: entry for the decision — wording over command, entry point over shell
+- [x] 4.2 `DECISIONS.md`: entry for the decision — wording over command, entry point over shell
       pipeline, the always-on line in the no-recovery-point case
-- [ ] 4.3 `LIVE_CHECKS.md`: a live check that the command pasted from the consent menu undoes a
+- [x] 4.3 `LIVE_CHECKS.md`: a live check that the command pasted from the consent menu undoes a
       keyword edit and a user patch on a real host, idempotently, and leaves a human's lines and
       patches alone
-- [ ] 4.4 Full sweep `pytest -q -m "not integration"` against the recorded baseline (945 passed, the
+- [x] 4.4 Full sweep `pytest -q -m "not integration"` against the recorded baseline (945 passed, the
       pre-existing live `test_portage_compat` failure excluded); `openspec validate
       executable-undo-wording --strict` with zero warnings before apply and after archive

@@ -1062,3 +1062,40 @@ aimerge --changelog          # config pointing at an endpoint that is down
 Stream contract to check alongside (console-output): `sudo aimerge -p <atom> 1>/tmp/o
 2>/tmp/e` and the same with `-a` in a TTY — `/tmp/o` holds only emerge's own lines in
 both modes, the digest/triage report/news digest/consent dialogue are all in `/tmp/e`.
+
+## The undo wording is a command (executable-undo-wording, run by the user)
+
+The build has no CLI undo command; the undo of a run is the command its own wording names.
+This is the live check that the command is real, idempotent and bounded to the run.
+
+```bash
+# 1) a keyword edit: read the undo line from the menu, then run it
+sudo aimerge <an atom whose plan is degraded by a masked candidate>   # choose the keyword edit
+#   → the option shows "undo: remove the run's lines (audit marker '# aimerge:') from
+#     package.accept_keywords… — as root: python3 -c "… remove_by_run('<run-id>')"";
+grep -c "# aimerge: .*<run-id>" /etc/portage/package.accept_keywords*   # the line is there
+sudo python3 -c "from aimerge.config_edit import remove_by_run; remove_by_run('<run-id>')"
+#   → the run's line is gone, every human line of the file stayed, the file itself stayed;
+#   → the same command a second time changes nothing (no output, no rewritten file)
+
+# 2) a user patch: the same, one level down
+sudo aimerge <a package whose tree files/ carries a patch>   # choose the user-patch option
+sudo python3 -c "from aimerge.config_edit import remove_patches_by_run; remove_patches_by_run('<run-id>')"
+#   → /etc/portage/patches/<cat>/<pn>/20-aimerge-<run-id>.diff is deleted,
+#     a patch a human put in the same directory survives, the directory itself survives
+
+# 3) an overlay copy: the wording names what stays behind
+sudo python3 -c "from aimerge.overlay import remove_package; remove_package('<cpv>')"
+#   → the registry entry and <cat>/<pn>/<pn>-<pv>.ebuild are gone; the wording had already
+#     named <cat>/files/<pv>, the Manifest and the ebuild-side extras as the operator's part
+
+# 4) the digest repeats it after the run
+sudo aimerge --noninteractive --i-understand-the-risks <the failing atom>   # rest-tier fix
+#   → stderr: "repairs applied: user-patch-fix" and one "undo: …" line per channel;
+#   → with "show_digest": false and no recovery point created, the "undo: …" line is still
+#     printed and no other digest line appears; a run that applied nothing prints no undo
+```
+
+The command runs library code as root, so also check that a run id which never wrote anything
+changes nothing: `sudo python3 -c "from aimerge.config_edit import remove_by_run;
+print(remove_by_run('nonexistent-run'))"` → `[]`, and every `package.*` file untouched.
