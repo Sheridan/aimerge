@@ -419,3 +419,29 @@ def test_remove_patches_by_run_deletes_only_that_run(tmp_path):
     assert config_edit.remove_patches_by_run("run77", patches_dir=tmp_path / "patches") == []
     assert config_edit.remove_patches_by_run("", patches_dir=tmp_path / "patches") == []
     assert config_edit.remove_patches_by_run("run77", patches_dir=tmp_path / "nowhere") == []
+
+
+# --- the undo wording names the way to undo it (spec: repair-actions) --------
+
+
+def test_wording_without_a_run_stays_a_description():
+    """A call that does not know the run must not print a command with a
+    placeholder id: it would remove nothing and look like it removed something."""
+    assert config_edit.undo_text("use") == config_edit.UNDO_TABLE["use"]
+    assert "python3" not in config_edit.undo_text("use")
+    assert "python3" not in config_edit.undo_text("accept_keywords", line=AK)
+
+
+def test_the_wording_of_an_edit_names_its_command():
+    text = config_edit.undo_text("accept_keywords", line=AK, run_id="run77")
+    assert text.startswith(config_edit.UNDO_PREFIX)      # the description stays
+    assert "package.accept_keywords" in text             # the file portage reads
+    assert "— as root: python3 -c" in text
+    assert "from aimerge.config_edit import remove_by_run; remove_by_run('run77')" in text
+
+
+def test_the_wording_of_a_patch_names_only_the_patch_channel():
+    text = config_edit.patch_undo_text("run77")
+    assert config_edit.PATCHES_DIR in text
+    assert "remove_patches_by_run('run77')" in text
+    assert "package." not in text  # this run's lines elsewhere are another wording

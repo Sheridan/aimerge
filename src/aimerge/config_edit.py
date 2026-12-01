@@ -125,21 +125,51 @@ def apply_package_edit(
 
 UNDO_PREFIX = "remove the run's lines (audit marker '# aimerge:') from "
 UNDO_TABLE = {kind: f"{UNDO_PREFIX}{channel_file(kind)}" for kind in KINDS}
+# where the user-patch level of the ladder writes (spec: overlay-patching)
+PATCHES_DIR = "/etc/portage/patches"
 
 
-def undo_text(kind: str, *, line: str | None = None,
+def undo_command(module: str, fn: str, *args: str) -> str:
+    """The command an operator can paste to undo a run (design D1 of
+    executable-undo-wording): it runs the library entry point that performs the
+    undo with the same arguments the tests run, so the wording cannot promise a
+    second, worse implementation of the marker rules. A hand-written sed cannot
+    walk a directory channel, keeps no ownership rules and would differ from the
+    code that is actually tested."""
+    argv = ", ".join(f"'{arg}'" for arg in args)
+    return f'python3 -c "from {module} import {fn}; {fn}({argv})"'
+
+
+def undo_text(kind: str, *, line: str | None = None, run_id: str = "",
               etc_dir: str | Path = "/etc/portage") -> str:
     """Mechanically derived cancellation wording per config-edit kind (D3);
     every consent formulation of a package-edit variant shows it. With the
     `line` the wording names the file the line actually goes to (D7); without
     it the wording stays the per-kind one — and both name the file portage
-    reads, never the kind name."""
+    reads, never the kind name. With a `run_id` the sentence gains the command
+    that performs it (spec: repair-actions "Undo wording names a way to undo");
+    without one it stays the description, because a placeholder run id would
+    name a command that removes nothing."""
     if line is not None:
         dest = destination_label(kind, line, etc_dir=etc_dir)
-        if dest != channel_file(kind):
-            return f"{UNDO_PREFIX}{dest}"
-    return UNDO_TABLE.get(kind) or (
-        f"remove the run's '# aimerge:' lines from {channel_file(kind)}")
+        text = (f"{UNDO_PREFIX}{dest}" if dest != channel_file(kind)
+                else UNDO_TABLE.get(kind)
+                or f"remove the run's '# aimerge:' lines from {channel_file(kind)}")
+    else:
+        text = UNDO_TABLE.get(kind) or (
+            f"remove the run's '# aimerge:' lines from {channel_file(kind)}")
+    if run_id:
+        text += f" — as root: {undo_command('aimerge.config_edit', 'remove_by_run', run_id)}"
+    return text
+
+
+def patch_undo_text(run_id: str, *, patches_dir: str | Path = PATCHES_DIR) -> str:
+    """Undo wording of the user-patch level: the patch files this run wrote, never
+    the `package.*` lines it may also have written (spec: repair-actions "Undo
+    wording names a way to undo")."""
+    return (f"remove the patches this run wrote under {patches_dir} "
+            f"(audit header '# aimerge:') — as root: "
+            f"{undo_command('aimerge.config_edit', 'remove_patches_by_run', run_id)}")
 
 
 def _marker_hit(line: str, run_id: str) -> bool:
@@ -188,7 +218,7 @@ def remove_by_run(run_id: str, *, etc_dir: str | Path = "/etc/portage") -> list[
 
 
 def remove_patches_by_run(run_id: str, *,
-                          patches_dir: str | Path = "/etc/portage/patches") -> list[Path]:
+                          patches_dir: str | Path = PATCHES_DIR) -> list[Path]:
     """Undo of the user-patch level (design D3), the file-level mirror of
     `remove_by_run`: a patch written by a run carries the run's audit marker in
     its header, so undoing removes exactly the files this run wrote and nothing a
@@ -241,7 +271,7 @@ def apply_user_patch(
     name: str = "10-aimerge-fix",
     reason: str,
     journal_id: str = "",
-    patches_dir: str | Path = "/etc/portage/patches",
+    patches_dir: str | Path = PATCHES_DIR,
     now: datetime.date | None = None,
 ) -> Path:
     dest = Path(patches_dir) / cat / pn

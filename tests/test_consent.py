@@ -565,3 +565,19 @@ def test_dialogue_forces_a_conclusion_when_tool_budget_runs_out():
     assert final_tools is None  # the wrap-up round cannot call tools
     assert "TOOL BUDGET EXHAUSTED" in final_msgs[-1]["content"]
     assert dlg.rounds[0][-1]["role"] == "assistant"  # the round is history now
+
+
+def test_the_undo_line_of_an_edit_carries_the_command():
+    """spec: repair-actions "Undo wording names a way to undo" — the menu of a
+    real run knows its id and names the command that performs the undo."""
+    specs, _ = consent.menu_specs(_verdict(), PLAN_REST, run_id="run9")
+    ak = next(s for s in specs if s.key.startswith("ak-"))
+    line = next(ln for ln in ak.detail if ln.startswith("undo:"))
+    assert "remove_by_run('run9')" in line
+    assert line.startswith("undo: remove the run's lines")  # the description stays
+
+    # a menu built without a run (library use) keeps the description alone
+    specs, _ = consent.menu_specs(_verdict(), PLAN_REST)
+    ak = next(s for s in specs if s.key.startswith("ak-"))
+    line = next(ln for ln in ak.detail if ln.startswith("undo:"))
+    assert "python3" not in line

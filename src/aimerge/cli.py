@@ -363,6 +363,33 @@ def _variant_tiers(spec: dict, plan) -> tuple:
                          if not keys or package_of(e.cpv) in keys}))
 
 
+def _undo_wording(action: dict, *, run_id: str,
+                  patches_dir: str = config_edit.PATCHES_DIR,
+                  etc_dir: str = "/etc/portage") -> str:
+    """How an action `_apply_action` can execute is undone (spec: repair-actions
+    "Undo wording names a way to undo", design D3). One dispatcher next to the
+    interpreter of actions: a new action type that forgets its undo wording is
+    visible here rather than spread over the two menus and the digest."""
+    t = action.get("type")
+    if t == "package-edit":
+        lines = action.get("lines") or [""]
+        return config_edit.undo_text(action["kind"], line=lines[0], run_id=run_id,
+                                     etc_dir=etc_dir)
+    if t == "user-patch":
+        return config_edit.patch_undo_text(run_id, patches_dir=patches_dir)
+    if t == "overlay-copy":
+        return overlay_mod.remove_wording(action["cpv"])
+    if t == "command":
+        # the command family already names a real command (whitelist templates)
+        return whitelist.undo_text(action["name"], action.get("slots") or {})
+    if t == "etc-update":
+        path = action["path"]
+        return f"restore the kept copy {path}.pre-aimerge over {path}"
+    # rendered as `undo: <text>`: an option that changes nothing says so plainly
+    # instead of naming a command (spec: repair-actions "Nothing to undo says so")
+    return "no file is changed"
+
+
 def _apply_action(action: dict, *, run, etc_dir: str = "/etc/portage", overlay_root=None,
                   overlay_repos_conf: str | None = overlay_mod.REPOS_CONF,
                   patches_dir: str = "/etc/portage/patches", portage_tree: str | None = None,
@@ -542,6 +569,8 @@ def _incident_flow(
             gate_mod.Variant(
                 key=s["key"], title=s["title"], pros=[s.get("rationale", "")], cons=[],
                 risks=[f"affects {level_phrase(tiers)}"], kind="fix", tiers=tiers,
+                undo=_undo_wording(s["action"], run_id=run.run_id,
+                                   patches_dir=patches_dir, etc_dir=etc_dir),
                 action=bound(s),
             )
         )
@@ -570,7 +599,9 @@ def _incident_flow(
                  # the machine contract stays the ordinal, the name is for readers
                  "tiers": list(v.tiers),
                  "tier_names": [tier_name_or_unknown(t) for t in v.tiers],
-                 "decision": "apply", "autonomy": verdict, "reason": reason},
+                 "decision": "apply", "autonomy": verdict, "reason": reason,
+                 # the undo the menu would have shown, recorded with the apply
+                 **({"undo": v.undo} if v.undo else {})},
                 audit_path,
             ):
                 print(ui.warn("repair: decision audit unwritable — fail-closed, nothing applied"),
@@ -1356,7 +1387,7 @@ def main(
 
         while True:
             specs, manual = consent_mod.menu_specs(run.triage, plan, world=world_atoms,
-                                                   etc_dir=etc_dir,
+                                                   etc_dir=etc_dir, run_id=run.run_id,
                                                    exclude=frozenset(no_effect))
             decision = consent_mod.run_dialog(
                 specs,

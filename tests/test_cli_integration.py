@@ -2263,3 +2263,67 @@ def test_plan_phase_leaves_nothing_of_its_own_on_stdout(emerge_stub, ok_compat, 
     assert set(captured.out.splitlines()) == {"STUB-OUT line1"}
     for own_line in ("plan digest", "aimerge:"):
         assert own_line in captured.err
+
+
+# --- the undo wording of an option (spec: repair-actions "Undo wording names a
+#     way to undo", agent-loop-consent "Offered repair options state their undo") ---
+
+
+def test_every_action_type_names_its_undo():
+    """The dispatcher covers exactly the types `_apply_action` interprets: a new
+    one that forgets its wording shows up here, not in one menu."""
+    w = lambda a: cli._undo_wording(a, run_id="run42")
+    assert "remove_by_run('run42')" in w(
+        {"type": "package-edit", "kind": "unmask", "lines": ["=a/b-1 ~amd64"]})
+    assert "remove_patches_by_run('run42')" in w(
+        {"type": "user-patch", "cpv": "app-misc/foo-1.0", "patch_path": "/x"})
+    assert "remove_package('app-misc/foo-1.0')" in w(
+        {"type": "overlay-copy", "cpv": "app-misc/foo-1.0"})
+    assert w({"type": "command", "name": "emerge-deselect",
+              "slots": {"atom": "a/b"}}) == "emerge --noreplace a/b"
+    assert ".pre-aimerge" in w({"type": "etc-update", "path": "/etc/portage/make.conf"})
+    assert w({"type": "retry"}) == w({"type": "env-retry", "env": {}}) == "no file is changed"
+
+
+def test_the_repair_menu_shows_the_undo_of_each_option(tmp_path, capsys):
+    tree, _patch = _user_patch_tree(tmp_path)
+    run = state.RunState(run_id="run42", argv=["app-misc/foo"])
+    run.incident = {"class": "compile", "cpv": "app-misc/foo-1.0", "argv": ["app-misc/foo"]}
+    plan = Plan(entries=[PlanEntry("app-misc/foo-1.0", 5, "h")])
+    seen = {}
+
+    def gate_fn(variants, **kw):
+        seen["variants"] = list(variants)
+        return {"status": "quit"}
+
+    applied = cli._incident_flow(run, Mode(), plan, audit_path=str(tmp_path / "log"),
+                                 etc_dir=str(tmp_path / "etc"), gate_fn=gate_fn,
+                                 interactive=True, world=[], patches_dir=str(tmp_path / "patches"),
+                                 portage_tree=str(tree))
+    assert applied is None
+    by_key = {v.key: v for v in seen["variants"]}
+    patch_undo = by_key["user-patch-fix"].undo
+    assert "remove_patches_by_run('run42')" in patch_undo
+    assert "package." not in patch_undo  # the patch level says nothing about edits
+    assert by_key["retry"].undo == "no file is changed"
+    # and the menu text itself carries the line, beside the risk it already shows
+    text = cli.gate_mod.render(seen["variants"])
+    assert "undo: remove the patches this run wrote" in text
+    assert "affects levels rest" in text
+
+
+def test_a_matrix_apply_records_the_undo_it_would_have_shown(tmp_path):
+    """The question-free path shows no menu, so the audit line is where the undo
+    has to be written (spec: agent-loop-consent "A question-free run still
+    records it")."""
+    tree, _patch = _user_patch_tree(tmp_path)
+    run = state.RunState(run_id="run43", argv=["app-misc/foo"])
+    run.incident = {"class": "compile", "cpv": "app-misc/foo-1.0", "argv": ["app-misc/foo"]}
+    plan = Plan(entries=[PlanEntry("app-misc/foo-1.0", 5, "h")])
+    audit = tmp_path / "decisions.log"
+    applied = cli._incident_flow(run, Mode(responsibility=True), plan, audit_path=str(audit),
+                                 etc_dir=str(tmp_path / "etc"), interactive=False, world=[],
+                                 patches_dir=str(tmp_path / "patches"), portage_tree=str(tree))
+    assert applied["key"] == "user-patch-fix"
+    line = json.loads(audit.read_text().splitlines()[-1])
+    assert line["decision"] == "apply" and "remove_patches_by_run('run43')" in line["undo"]

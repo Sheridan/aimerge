@@ -92,7 +92,7 @@ def _as_findings(verdict) -> list:
 
 
 def menu_specs(verdict, plan, *, world: list[str] | None = None,
-               etc_dir: str = "/etc/portage",
+               etc_dir: str = "/etc/portage", run_id: str = "",
                exclude: frozenset = frozenset()) -> tuple[list[MenuSpec], list[str]]:
     """Deterministic menu (design D2/D6): clean plan -> [merge]; degraded ->
     executable typed fixes (config_edit whitelist kinds, the etcupdate
@@ -105,7 +105,9 @@ def menu_specs(verdict, plan, *, world: list[str] | None = None,
     manual lines. `etc_dir` is the same directory the apply channel writes
     to, so a `package.*` line names the file it really lands in — a
     category-layout host is told `package.accept_keywords/dev-libs` (spec:
-    repair-actions, design D7). Non-executable advice never enters the list —
+    repair-actions, design D7). `run_id` makes the `undo:` line of an edit carry
+    the command that performs it (spec: repair-actions "Undo wording names a way
+    to undo"); without it the line stays the description. Non-executable advice never enters the list —
     it comes back as manual lines to print outside it. Cap MENU_CAP; merge is
     never cut, the least specific fixes fall off first."""
     tiers = tuple(sorted({e.tier for e in plan.entries})) if plan is not None else ()
@@ -154,7 +156,8 @@ def menu_specs(verdict, plan, *, world: list[str] | None = None,
                 # apply channel will write to: what the operator reads is where
                 # the line lands (spec: repair-actions)
                 dest = config_edit.destination_label("accept_keywords", line, etc_dir=etc_dir)
-                undo = config_edit.undo_text("accept_keywords", line=line, etc_dir=etc_dir)
+                undo = config_edit.undo_text("accept_keywords", line=line,
+                                             etc_dir=etc_dir, run_id=run_id)
                 specs.append(MenuSpec(
                     key=f"ak-{cpv}",
                     title=f"add '{line}' to {dest} and re-plan",

@@ -9,6 +9,7 @@ from aimerge.gate import (
     AUTO,
     DENY,
     Variant,
+    apply_variant,
     audit,
     autonomy_decision,
     gate,
@@ -250,3 +251,33 @@ def test_risk_alias_mode_equals_long_flag():
     v = Variant("fix", "f", tiers=(1,), action=lambda: None)
     assert autonomy_decision(alias_mode, v) == autonomy_decision(long_mode, v)
     assert autonomy_decision(alias_mode, v)[0] == "auto"
+
+
+# --- the undo line of a variant (spec: repair-actions "Undo wording names a way
+#     to undo") ---
+
+
+def test_render_shows_an_undo_line_only_when_there_is_one():
+    text = render([Variant("k", "unmask the candidate", risks=["affects levels rest"],
+                           undo="remove the run's lines … remove_by_run('run1')")])
+    assert "undo: remove the run's lines" in text
+    # the line sits with the option it belongs to and displaces nothing
+    assert "! risk: affects levels rest" in text
+    assert "undo:" not in render([Variant("k", "retry the merge")])
+
+
+def test_apply_variant_records_the_wording_the_operator_read(tmp_path):
+    """One formulation: the audit line repeats the menu's undo text, so a later
+    reader of the log has the same command the menu showed."""
+    audit = tmp_path / "decisions.log"
+    applied = []
+    v = Variant("k", "apply the upstream patch", kind="fix", tiers=(5,),
+                undo="remove the patches this run wrote … remove_patches_by_run('run1')",
+                action=lambda: applied.append(1))
+    res = apply_variant(v, mode={"responsibility": True}, audit_path=str(audit))
+    assert res["status"] == "applied" and applied == [1]
+    assert audit_lines(audit)[-1]["undo"].endswith("remove_patches_by_run('run1')")
+    # an option with nothing to undo records no undo key at all
+    res = apply_variant(Variant("r", "retry", tiers=(5,)), mode={"responsibility": True},
+                        audit_path=str(audit))
+    assert "undo" not in audit_lines(audit)[-1]

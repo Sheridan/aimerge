@@ -30,6 +30,10 @@ class Variant:
     cons: list[str] = field(default_factory=list)
     risks: list[str] = field(default_factory=list)  # each names a level, e.g. "kernel at level boot"
     kind: str = "fix"  # fix | rollback | investigate
+    # how the option is undone, in the wording the action itself records; empty
+    # means there is nothing to show (spec: repair-actions "Undo wording names a
+    # way to undo"). Last field: callers build variants positionally up to `title`.
+    undo: str = ""
     action: Callable[[], object] = lambda: None
     # empty = the levels were not computed: strictness rules treat that as unknown,
     # never as `rest` (spec: risk-tiers, change fail-closed-autonomy-levels D4)
@@ -52,6 +56,10 @@ def render(variants: list[Variant], *, stream=None) -> str:
             lines.append(ui.decision_text(stream, f"      - {c}"))
         for r in v.risks:
             lines.append(ui.decision_text(stream, f"      ! risk: {r}"))
+        if v.undo:
+            # the operator reads how to undo a change before consenting to it
+            # (spec: repair-actions "Undo wording names a way to undo")
+            lines.append(ui.decision_text(stream, f"      undo: {v.undo}"))
     lines.append(ui.decision_text(
         stream, "[c] propose your own text   [q] quit (no changes)"))
     lines.append("")
@@ -134,7 +142,9 @@ def apply_variant(
             return {"status": "declined", "variant": variant.key}
     audit(
         {"mode": mode, "variant": variant.key, "kind": variant.kind, "decision": "apply",
-         "autonomy": verdict, "reason": reason},
+         "autonomy": verdict, "reason": reason,
+         # the same wording the operator read in the menu, never a second one
+         **({"undo": variant.undo} if variant.undo else {})},
         audit_path,
     )
     variant.action()

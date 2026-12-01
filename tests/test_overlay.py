@@ -209,3 +209,13 @@ def test_registration_is_opt_in_for_sandboxed_roots(tmp_path, fake_ebuild_cmd):
                                 ebuild_cmd=fake_ebuild_cmd)
     assert "registered" not in entry
     assert not (root / "profiles").exists()
+
+
+def test_the_undo_wording_names_the_command_and_the_residue(tmp_path):
+    """spec: repair-actions "Undo wording names a way to undo" — remove_package
+    drops the registry entry and the ebuild; what it leaves behind is named."""
+    text = overlay.remove_wording("app-misc/foo-1.0", repo_root=tmp_path / "ov")
+    assert "remove_package('app-misc/foo-1.0')" in text
+    assert str(tmp_path / "ov" / "app-misc" / "files" / "1.0") in text
+    assert str(tmp_path / "ov" / "app-misc" / "foo" / "Manifest") in text
+    assert "foo-1.0.ebuild.*" in text

@@ -174,6 +174,22 @@ def remove_package(cpv: str, *, repo_root: str | Path = OVERLAY_ROOT) -> bool:
     return removed
 
 
+def remove_wording(cpv: str, *, repo_root: str | Path = OVERLAY_ROOT) -> str:
+    """Undo wording of an overlay copy (spec: repair-actions "Undo wording names a
+    way to undo"). `remove_package` drops the registry entry and the copied ebuild
+    and nothing else, so the wording names the residue the operator clears by hand
+    — a command that undoes part of a change is only honest with the rest named."""
+    from aimerge.config_edit import undo_command
+
+    cat, pn, pv = _split_cpv(cpv)
+    root = Path(repo_root)
+    return (f"drop {cpv} from the overlay registry and delete its copied ebuild — "
+            f"as root: {undo_command('aimerge.overlay', 'remove_package', cpv)}; "
+            f"it leaves {root / cat / 'files' / pv}, {root / cat / pn / 'Manifest'} "
+            f"and {root / cat / pn / (pn + '-' + pv + '.ebuild.*')} beside it for "
+            f"you to remove")
+
+
 def _split_cpv(cpv: str) -> tuple[str, str, str]:
     cat, rest = cpv.split("/", 1)
     pn = rest.rsplit("-", 1)[0]
